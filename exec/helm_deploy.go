@@ -12,6 +12,7 @@ import (
 	"github.com/portainer/agent/deployer"
 	"github.com/portainer/agent/kubernetes"
 	"github.com/portainer/portainer/api/filesystem"
+	"github.com/portainer/portainer/pkg/edge"
 	"github.com/portainer/portainer/pkg/libhelm/options"
 	"github.com/portainer/portainer/pkg/libhelm/sdk"
 	helmtypes "github.com/portainer/portainer/pkg/libhelm/types"
@@ -431,7 +432,7 @@ func convertStackNameToReleaseName(stackName string) string {
 	if strings.HasPrefix(stackName, "edge_") {
 		_, name, ok := strings.Cut(stackName, "edge_")
 		if ok {
-			return "edge-" + name
+			return edge.HelmReleaseName(name)
 		}
 	}
 	return stackName
