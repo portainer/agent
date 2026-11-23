@@ -27,6 +27,8 @@ type (
 		WorkingDir string
 		Env        []string
 		Registries []edge.RegistryCredentials
+		// HelmConfig is set for a Helm stack and nil for any other stack.
+		HelmConfig *portainer.HelmConfig
 	}
 
 	DeployOptions struct {
@@ -62,3 +64,8 @@ type (
 		StackFileLocation string
 	}
 )
+
+// IsHelm reports whether the options are for a Helm stack.
+func (options DeployerBaseOptions) IsHelm() bool {
+	return options.HelmConfig != nil
+}

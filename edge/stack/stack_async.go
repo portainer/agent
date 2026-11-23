@@ -135,9 +135,6 @@ func (manager *StackManager) buildDeployerParams(stackPayload edge.StackPayload,
 	// `manager.addRegistryToEntryFile` may have added new env vars, so we need to reassign them here
 	stack.EnvVars = append(stackPayload.EnvVars, edgeIdPair)
 
-	// Handle Helm-specific configuration
-	addHelmConfigToStack(stack, &stackPayload)
-
 	if !deleteStack {
 		// Apply Kubernetes labels to manifest if this is a Kubernetes edge stack
 		if err := manager.applyK8sLabelsIfNeeded(stack, stackPayload.DirEntries); err != nil {

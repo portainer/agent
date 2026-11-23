@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/portainer/agent/deployer"
+	portainer "github.com/portainer/portainer/api"
 	"github.com/portainer/portainer/api/filesystem"
 	"github.com/portainer/portainer/pkg/libhelm/options"
 	"github.com/portainer/portainer/pkg/libhelm/release"
@@ -71,50 +72,39 @@ func TestConvertStackNameToReleaseName(t *testing.T) {
 	}
 }
 
-// --- parseHelmConfigFromBase ---
+// --- Deploy: stack env vars ---
 
-func TestParseHelmConfigFromBase(t *testing.T) {
+func TestDeploy_IgnoresHelmEnvVars(t *testing.T) {
 	t.Parallel()
-	d := &HelmDeployer{}
 
-	t.Run("git deployment config", func(t *testing.T) {
-		base := deployer.DeployerBaseOptions{
+	var capturedOpts options.InstallOptions
+	mock := &stubHelmManager{
+		upgradeFunc: func(opts options.InstallOptions) (*release.Release, error) {
+			capturedOpts = opts
+			return &release.Release{
+				Name:      opts.Name,
+				Namespace: opts.Namespace,
+				Chart:     release.Chart{Metadata: &release.Metadata{Name: opts.Chart}},
+			}, nil
+		},
+	}
+
+	d := newHelmDeployerWithManager(mock, nil)
+	err := d.Deploy(t.Context(), "edge_nginx", nil, deployer.DeployOptions{
+		DeployerBaseOptions: deployer.DeployerBaseOptions{
+			Namespace:  "production",
+			HelmConfig: &portainer.HelmConfig{ChartURL: "https://charts.example.com", ChartName: "nginx"},
 			Env: []string{
-				"HELM_CHART_PATH=charts/myapp",
-				"HELM_VALUES_FILES=values.yaml|values-prod.yaml",
+				"HELM_CHART_PATH=charts/other",
+				"HELM_CHART_NAME=other",
 				"HELM_ATOMIC=true",
-				"HELM_TIMEOUT=10m",
 			},
-		}
-		cfg, err := d.parseHelmConfigFromBase(base)
-		require.NoError(t, err)
-		assert.Equal(t, "charts/myapp", cfg.ChartPath)
-		assert.Equal(t, []string{"values.yaml", "values-prod.yaml"}, cfg.ValuesFiles)
-		assert.True(t, cfg.Atomic)
-		assert.Equal(t, "10m", cfg.Timeout)
-		// Repo-only fields must be empty so the deployer routes to the git path.
-		assert.Empty(t, cfg.RepoURL)
-		assert.Empty(t, cfg.ChartName)
+		},
 	})
 
-	t.Run("helm repository deployment config", func(t *testing.T) {
-		base := deployer.DeployerBaseOptions{
-			Env: []string{
-				"HELM_REPO_URL=https://charts.example.com",
-				"HELM_CHART_NAME=nginx",
-				"HELM_CHART_VERSION=15.0.0",
-				"HELM_VALUES_INLINE=replicaCount: 2",
-			},
-		}
-		cfg, err := d.parseHelmConfigFromBase(base)
-		require.NoError(t, err)
-		assert.Equal(t, "https://charts.example.com", cfg.RepoURL)
-		assert.Equal(t, "nginx", cfg.ChartName)
-		assert.Equal(t, "15.0.0", cfg.ChartVersion)
-		assert.Equal(t, "replicaCount: 2", cfg.ValuesInline)
-		// Git-only field must be empty so the deployer routes to the repo path.
-		assert.Empty(t, cfg.ChartPath)
-	})
+	require.NoError(t, err)
+	assert.Equal(t, "nginx", capturedOpts.Chart)
+	assert.False(t, capturedOpts.Atomic)
 }
 
 // --- Deploy: validation errors (no manager call needed) ---
@@ -125,27 +115,26 @@ func TestDeploy_ValidationErrors(t *testing.T) {
 
 	tests := []struct {
 		name        string
-		env         []string
+		helmConfig  *portainer.HelmConfig
 		errContains string
 	}{
 		{
-			name:        "neither chart path nor repo URL",
-			env:         []string{},
+			name:        "no Helm config",
 			errContains: "either a helm chart path",
 		},
 		{
-			name: "both chart path and repo URL",
-			env: []string{
-				"HELM_CHART_PATH=charts/myapp",
-				"HELM_REPO_URL=https://charts.example.com",
-			},
+			name:        "neither chart path nor repo URL",
+			helmConfig:  &portainer.HelmConfig{},
+			errContains: "either a helm chart path",
+		},
+		{
+			name:        "both chart path and repo URL",
+			helmConfig:  &portainer.HelmConfig{ChartPath: "charts/myapp", ChartURL: "https://charts.example.com"},
 			errContains: "cannot specify both",
 		},
 		{
-			name: "repo URL without chart name",
-			env: []string{
-				"HELM_REPO_URL=https://charts.example.com",
-			},
+			name:        "repo URL without chart name",
+			helmConfig:  &portainer.HelmConfig{ChartURL: "https://charts.example.com"},
 			errContains: "helm chart name is required",
 		},
 	}
@@ -154,8 +143,8 @@ func TestDeploy_ValidationErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			err := d.Deploy(t.Context(), "mystack", nil, deployer.DeployOptions{
 				DeployerBaseOptions: deployer.DeployerBaseOptions{
-					Namespace: "default",
-					Env:       tc.env,
+					Namespace:  "default",
+					HelmConfig: tc.helmConfig,
 				},
 			})
 			require.Error(t, err)
@@ -183,12 +172,8 @@ func TestDeploy_HelmRepo_Success(t *testing.T) {
 	d := newHelmDeployerWithManager(mock, nil)
 	err := d.Deploy(t.Context(), "edge_nginx", nil, deployer.DeployOptions{
 		DeployerBaseOptions: deployer.DeployerBaseOptions{
-			Namespace: "production",
-			Env: []string{
-				"HELM_REPO_URL=https://charts.example.com",
-				"HELM_CHART_NAME=nginx",
-				"HELM_CHART_VERSION=15.0.0",
-			},
+			Namespace:  "production",
+			HelmConfig: &portainer.HelmConfig{ChartURL: "https://charts.example.com", ChartName: "nginx", ChartVersion: "15.0.0"},
 		},
 	})
 
@@ -214,11 +199,8 @@ func TestDeploy_HelmRepo_ManagerError(t *testing.T) {
 	d := newHelmDeployerWithManager(mock, nil)
 	err := d.Deploy(t.Context(), "mystack", nil, deployer.DeployOptions{
 		DeployerBaseOptions: deployer.DeployerBaseOptions{
-			Namespace: "default",
-			Env: []string{
-				"HELM_REPO_URL=https://charts.example.com",
-				"HELM_CHART_NAME=nginx",
-			},
+			Namespace:  "default",
+			HelmConfig: &portainer.HelmConfig{ChartURL: "https://charts.example.com", ChartName: "nginx"},
 		},
 	})
 
@@ -282,10 +264,7 @@ func TestDeploy_GitRepo_Success(t *testing.T) {
 		DeployerBaseOptions: deployer.DeployerBaseOptions{
 			Namespace:  "staging",
 			WorkingDir: workingDir,
-			Env: []string{
-				"HELM_CHART_PATH=charts/myapp",
-				"HELM_VALUES_FILES=values.yaml",
-			},
+			HelmConfig: &portainer.HelmConfig{ChartPath: "charts/myapp", ValuesFiles: []string{"values.yaml"}},
 		},
 	})
 
@@ -325,7 +304,7 @@ func TestDeploy_GitRepo_DependencyOutsideWorkingDir(t *testing.T) {
 		DeployerBaseOptions: deployer.DeployerBaseOptions{
 			Namespace:  "staging",
 			WorkingDir: workingDir,
-			Env:        []string{"HELM_CHART_PATH=charts/myapp"},
+			HelmConfig: &portainer.HelmConfig{ChartPath: "charts/myapp"},
 		},
 	})
 
@@ -374,7 +353,7 @@ func TestResolveChartPath(t *testing.T) {
 	t.Run("absolute path traversal is rejected", func(t *testing.T) {
 		t.Parallel()
 		workingDir := t.TempDir()
-		// The dangerous HELM_CHART_PATH vector: an absolute path with .. components
+		// A dangerous chart path: an absolute path with .. components
 		// that would resolve to a sensitive file on the agent node.
 		_, err := resolveChartPath(workingDir, "/opt/portainer/edge_stacks/1/../../../../etc/kubernetes/admin.conf")
 		require.Error(t, err)

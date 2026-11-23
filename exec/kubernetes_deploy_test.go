@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/portainer/agent"
+	"github.com/portainer/agent/deployer"
+	portainer "github.com/portainer/portainer/api"
 	"github.com/portainer/portainer/api/filesystem"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -236,4 +238,31 @@ func TestExecuteKubectlOperation_UnsupportedOperation(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported operation")
+}
+
+func TestKubernetesDeployerValidateRoutesOnHelmConfig(t *testing.T) {
+	t.Parallel()
+
+	kubeDeployer := NewKubernetesDeployer(nil)
+	helmEnv := []string{"HELM_REPO_URL=https://charts.example.com"}
+
+	t.Run("a manifest stack with HELM_* env vars is not validated as Helm", func(t *testing.T) {
+		t.Parallel()
+
+		err := kubeDeployer.Validate(t.Context(), "edge_app", nil, deployer.ValidateOptions{
+			DeployerBaseOptions: deployer.DeployerBaseOptions{Env: helmEnv},
+		})
+		require.NoError(t, err)
+	})
+
+	t.Run("a Helm stack is validated from its Helm config", func(t *testing.T) {
+		t.Parallel()
+
+		err := kubeDeployer.Validate(t.Context(), "edge_app", nil, deployer.ValidateOptions{
+			DeployerBaseOptions: deployer.DeployerBaseOptions{
+				HelmConfig: &portainer.HelmConfig{ChartURL: "https://charts.example.com"},
+			},
+		})
+		require.ErrorContains(t, err, "helm chart name is required")
+	})
 }

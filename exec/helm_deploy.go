@@ -11,6 +11,7 @@ import (
 
 	"github.com/portainer/agent/deployer"
 	"github.com/portainer/agent/kubernetes"
+	portainer "github.com/portainer/portainer/api"
 	"github.com/portainer/portainer/api/filesystem"
 	"github.com/portainer/portainer/pkg/edge"
 	"github.com/portainer/portainer/pkg/libhelm/options"
@@ -56,22 +57,9 @@ func (d *HelmDeployer) Deploy(ctx context.Context, name string, filePaths []stri
 		Str("working_dir", deployOpts.WorkingDir).
 		Msg("deploying Helm chart")
 
-	// Parse Helm configuration from deployOpts
-	helmConfig, err := d.parseHelmConfig(deployOpts)
-	if err != nil {
-		return fmt.Errorf("failed to parse Helm configuration: %w", err)
-	}
-
-	if helmConfig.ChartPath == "" && helmConfig.RepoURL == "" {
-		return errors.New("either a helm chart path (for git deployments) or a repository URL (for helm repository deployments) is required")
-	}
-
-	if helmConfig.ChartPath != "" && helmConfig.RepoURL != "" {
-		return errors.New("cannot specify both a helm chart path and a repository URL in the same deployment configuration")
-	}
-
-	if helmConfig.RepoURL != "" && helmConfig.ChartName == "" {
-		return errors.New("helm chart name is required when using a repository URL")
+	helmConfig := deployOpts.HelmConfig
+	if err := validateHelmConfig(helmConfig); err != nil {
+		return err
 	}
 
 	releaseName := convertStackNameToReleaseName(name)
@@ -93,6 +81,7 @@ func (d *HelmDeployer) Deploy(ctx context.Context, name string, filePaths []stri
 
 	// Prepare install options for Helm SDK
 	var installOpts options.InstallOptions
+	var err error
 	if helmConfig.ChartPath != "" {
 		installOpts, err = d.buildInstallOptsForGitRepo(releaseName, deployOpts, helmConfig, timeout)
 	} else {
@@ -130,7 +119,7 @@ func (d *HelmDeployer) Deploy(ctx context.Context, name string, filePaths []stri
 
 // buildInstallOptsForGitRepo builds InstallOptions for a git-based deployment.
 // Chart files are already on disk after git clone; this resolves paths and merges values files.
-func (d *HelmDeployer) buildInstallOptsForGitRepo(releaseName string, deployOpts deployer.DeployOptions, helmConfig *helmConfig, timeout time.Duration) (options.InstallOptions, error) {
+func (d *HelmDeployer) buildInstallOptsForGitRepo(releaseName string, deployOpts deployer.DeployOptions, helmConfig *portainer.HelmConfig, timeout time.Duration) (options.InstallOptions, error) {
 	absoluteChartPath, err := resolveChartPath(deployOpts.WorkingDir, helmConfig.ChartPath)
 	if err != nil {
 		return options.InstallOptions{}, fmt.Errorf("failed to resolve chart path: %w", err)
@@ -188,7 +177,7 @@ func (d *HelmDeployer) buildInstallOptsForGitRepo(releaseName string, deployOpts
 
 // buildInstallOptsForHelmRepo builds InstallOptions for a helm-repository-based deployment.
 // The chart is fetched directly from the remote repository during install/upgrade.
-func (d *HelmDeployer) buildInstallOptsForHelmRepo(releaseName string, deployOpts deployer.DeployOptions, helmConfig *helmConfig, timeout time.Duration) (options.InstallOptions, error) {
+func (d *HelmDeployer) buildInstallOptsForHelmRepo(releaseName string, deployOpts deployer.DeployOptions, helmConfig *portainer.HelmConfig, timeout time.Duration) (options.InstallOptions, error) {
 	var inlineValues map[string]any
 	if helmConfig.ValuesInline != "" {
 		if err := sigsyaml.Unmarshal([]byte(helmConfig.ValuesInline), &inlineValues); err != nil {
@@ -199,7 +188,7 @@ func (d *HelmDeployer) buildInstallOptsForHelmRepo(releaseName string, deployOpt
 	return options.InstallOptions{
 		Name:                    releaseName,
 		Namespace:               deployOpts.Namespace,
-		Repo:                    helmConfig.RepoURL,
+		Repo:                    helmConfig.ChartURL,
 		Chart:                   helmConfig.ChartName,
 		Version:                 helmConfig.ChartVersion,
 		Values:                  inlineValues,
@@ -251,28 +240,16 @@ func (d *HelmDeployer) Validate(ctx context.Context, name string, filePaths []st
 		Msg("validating Helm chart")
 
 	// Helm chart validation happens during the upgrade/install with dry-run
-	// For now, we'll just ensure the configuration is parseable
-	helmConfig, err := d.parseHelmConfigFromBase(validateOpts.DeployerBaseOptions)
-	if err != nil {
-		return fmt.Errorf("failed to parse Helm configuration: %w", err)
-	}
-
-	if helmConfig.ChartPath == "" && helmConfig.RepoURL == "" {
-		return errors.New("either a helm chart path (for git deployments) or a repository URL (for helm repository deployments) is required")
-	}
-
-	if helmConfig.ChartPath != "" && helmConfig.RepoURL != "" {
-		return errors.New("cannot specify both a helm chart path and a repository URL in the same deployment configuration")
-	}
-
-	if helmConfig.RepoURL != "" && helmConfig.ChartName == "" {
-		return errors.New("helm chart name is required when using a repository URL")
+	// For now, we'll just ensure the configuration is complete
+	helmConfig := validateOpts.HelmConfig
+	if err := validateHelmConfig(helmConfig); err != nil {
+		return err
 	}
 
 	log.Debug().
 		Str("context", "HelmDeployer").
 		Str("chart_path", helmConfig.ChartPath).
-		Str("repo_url", helmConfig.RepoURL).
+		Str("repo_url", helmConfig.ChartURL).
 		Int("values_files_count", len(helmConfig.ValuesFiles)).
 		Msg("Helm chart configuration validated")
 
@@ -333,77 +310,21 @@ func InClusterKubeAccess() *options.KubernetesClusterAccess {
 	}
 }
 
-// helmConfig holds parsed Helm configuration
-type helmConfig struct {
-	// Git-based deployment: path to chart inside cloned repository
-	ChartPath   string
-	ValuesFiles []string
-	// Repository-based deployment: fetch chart directly from a Helm repository
-	RepoURL      string
-	ChartName    string
-	ChartVersion string
-	ValuesInline string
-	// Shared
-	Atomic  bool
-	Timeout string
-}
-
-// parseHelmConfig extracts Helm configuration from DeployOptions
-func (d *HelmDeployer) parseHelmConfig(options deployer.DeployOptions) (*helmConfig, error) {
-	return d.parseHelmConfigFromBase(options.DeployerBaseOptions)
-}
-
-// parseHelmConfigFromBase extracts Helm configuration from environment variables
-func (d *HelmDeployer) parseHelmConfigFromBase(baseOpts deployer.DeployerBaseOptions) (*helmConfig, error) {
-	config := &helmConfig{
-		ValuesFiles: []string{},
+// validateHelmConfig checks that the stack's Helm settings describe exactly one chart source.
+func validateHelmConfig(helmConfig *portainer.HelmConfig) error {
+	if helmConfig == nil || (helmConfig.ChartPath == "" && helmConfig.ChartURL == "") {
+		return errors.New("either a helm chart path (for git deployments) or a repository URL (for helm repository deployments) is required")
 	}
 
-	// Parse from environment variables (set by stack manager)
-	for _, envVar := range baseOpts.Env {
-		parts := strings.SplitN(envVar, "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
-
-		key := parts[0]
-		value := parts[1]
-
-		switch key {
-		case "HELM_CHART_PATH":
-			config.ChartPath = value
-		case "HELM_VALUES_FILES":
-			// Values files are passed as pipe-separated list
-			if value != "" {
-				config.ValuesFiles = strings.Split(value, "|")
-			}
-		case "HELM_REPO_URL":
-			config.RepoURL = value
-		case "HELM_CHART_NAME":
-			config.ChartName = value
-		case "HELM_CHART_VERSION":
-			config.ChartVersion = value
-		case "HELM_VALUES_INLINE":
-			config.ValuesInline = value
-		case "HELM_ATOMIC":
-			config.Atomic = value == "true" || value == "1"
-		case "HELM_TIMEOUT":
-			config.Timeout = value
-		}
+	if helmConfig.ChartPath != "" && helmConfig.ChartURL != "" {
+		return errors.New("cannot specify both a helm chart path and a repository URL in the same deployment configuration")
 	}
 
-	log.Debug().
-		Str("context", "HelmDeployer").
-		Str("chart_path", config.ChartPath).
-		Int("values_files_count", len(config.ValuesFiles)).
-		Str("repo_url", config.RepoURL).
-		Str("chart_name", config.ChartName).
-		Str("chart_version", config.ChartVersion).
-		Bool("atomic", config.Atomic).
-		Str("timeout", config.Timeout).
-		Msg("parsed Helm configuration")
+	if helmConfig.ChartURL != "" && helmConfig.ChartName == "" {
+		return errors.New("helm chart name is required when using a repository URL")
+	}
 
-	return config, nil
+	return nil
 }
 
 // resolveChartPath resolves a relative chart or values file path against workingDir.

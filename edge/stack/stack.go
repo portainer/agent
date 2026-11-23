@@ -182,9 +182,6 @@ func (manager *StackManager) processStack(stackID int, stackStatus client.StackS
 	// `manager.addRegistryToEntryFile` may have added new env vars, so we need to reassign them here
 	stack.EnvVars = append(stackPayload.EnvVars, edgeIdPair)
 
-	// Handle Helm-specific configuration
-	addHelmConfigToStack(stack, stackPayload)
-
 	// Apply Kubernetes labels to manifest if this is a Kubernetes edge stack
 	if err := manager.applyK8sLabelsIfNeeded(stack, stackPayload.DirEntries); err != nil {
 		return err
@@ -261,15 +258,11 @@ func (manager *StackManager) performActionOnStack() {
 		checkStatusOptions := deployer.CheckStatusOptions{
 			StackFileLocation: stackFileLocation,
 			DeployerBaseOptions: deployer.DeployerBaseOptions{
-				Namespace: stack.Namespace,
+				Namespace:  stack.Namespace,
+				HelmConfig: helmConfigForDeployer(stack),
 			},
 		}
 
-		if IsGitRepoHelmStack(stack) {
-			checkStatusOptions.Env = append(checkStatusOptions.Env, "HELM_CHART_PATH="+stack.HelmConfig.ChartPath)
-		} else if IsHelmRepoStack(stack) {
-			checkStatusOptions.Env = append(checkStatusOptions.Env, "HELM_REPO_URL="+stack.HelmConfig.ChartURL)
-		}
 		if err := manager.checkStackStatus(ctx, stackName, stack, checkStatusOptions); err != nil {
 			log.Error().Err(err).Msg("unable to check Edge stack status")
 		}
@@ -390,7 +383,6 @@ func (manager *StackManager) checkStackStatus(ctx context.Context, stackName str
 		Str("stack_name", stackName).
 		Str("status", stack.Status.String()).
 		Str("helm_chart_path", stack.HelmConfig.ChartPath).
-		Strs("env", options.Env).
 		Msg("checking stack status")
 
 	requiredStatus := libstack.StatusRemoved
@@ -503,6 +495,7 @@ func (manager *StackManager) validateStackFile(ctx context.Context, stack *edgeS
 				Namespace:  stack.Namespace,
 				WorkingDir: stack.FileFolder,
 				Env:        envVars,
+				HelmConfig: helmConfigForDeployer(stack),
 			},
 		},
 	)
@@ -555,6 +548,7 @@ func (manager *StackManager) pullImages(ctx context.Context, stack *edgeStack, s
 				WorkingDir: stack.FileFolder,
 				Env:        envVars,
 				Registries: regCreds,
+				HelmConfig: helmConfigForDeployer(stack),
 			},
 		})
 	}
@@ -651,6 +645,7 @@ func (manager *StackManager) deployStack(ctx context.Context, stack *edgeStack, 
 					WorkingDir: stack.FileFolder,
 					Env:        envVars,
 					Registries: regCreds,
+					HelmConfig: helmConfigForDeployer(stack),
 				},
 				EdgeStackID:          portainer.EdgeStackID(stack.ID),
 				Prune:                stack.DeployerOptionsPayload.Prune,
@@ -764,6 +759,7 @@ func (manager *StackManager) deleteStack(ctx context.Context, stack *edgeStack, 
 				Namespace:  stack.Namespace,
 				WorkingDir: successFileFolder,
 				Env:        buildEnvVarsForDeployer(stack.EnvVars),
+				HelmConfig: helmConfigForDeployer(stack),
 			},
 			Volumes: stack.DeployerOptionsPayload.RemoveVolumes,
 		},

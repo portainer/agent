@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/portainer/agent"
+	portainer "github.com/portainer/portainer/api"
 	"github.com/portainer/portainer/api/filesystem"
 )
 
@@ -58,4 +59,17 @@ func IsHelmRepoStack(stack *edgeStack) bool {
 // IsGitRepoHelmStack reports whether the stack is a git repository helm stack
 func IsGitRepoHelmStack(stack *edgeStack) bool {
 	return stack.HelmConfig.ChartPath != ""
+}
+
+// helmConfigForDeployer returns a copy of the stack's Helm settings, or nil when it isn't
+// a Helm stack. The copy keeps the deployer from holding a pointer into the stack; it
+// shares the ValuesFiles slice.
+func helmConfigForDeployer(stack *edgeStack) *portainer.HelmConfig {
+	if !IsHelmStack(stack) {
+		return nil
+	}
+
+	helmConfig := stack.HelmConfig
+
+	return &helmConfig
 }
