@@ -10,6 +10,10 @@ import (
 	"github.com/portainer/agent/deployer"
 	"github.com/portainer/portainer/api/filesystem"
 	libstack "github.com/portainer/portainer/pkg/libstack"
+	libswarm "github.com/portainer/portainer/pkg/libstack/swarm"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func ensureIntegrationTest(t *testing.T) {
@@ -112,4 +116,54 @@ func waitForStatus(service *DockerSwarmStackService, ctx context.Context, stackN
 	}
 
 	return libstack.StatusError, result.ErrorMsg, nil
+}
+
+const (
+	callFailedTaskIDs = "FailedTaskIDs"
+	callDeploy        = "Deploy"
+	callWaitForStatus = "WaitForStatus"
+)
+
+// recordingSwarmDeployer records the order of its calls and the failed tasks the wait receives.
+type recordingSwarmDeployer struct {
+	libswarm.Deployer
+	failedTaskIDs    map[string]struct{}
+	calls            []string
+	waitFailedBefore map[string]struct{}
+}
+
+func (r *recordingSwarmDeployer) FailedTaskIDs(context.Context, string, libswarm.Options) (map[string]struct{}, error) {
+	r.calls = append(r.calls, callFailedTaskIDs)
+
+	return r.failedTaskIDs, nil
+}
+
+func (r *recordingSwarmDeployer) Deploy(context.Context, []string, libswarm.DeployOptions) error {
+	r.calls = append(r.calls, callDeploy)
+
+	return nil
+}
+
+func (r *recordingSwarmDeployer) WaitForStatus(_ context.Context, _ string, _ libswarm.Options, status libstack.Status, failedBefore map[string]struct{}) libstack.WaitResult {
+	r.calls = append(r.calls, callWaitForStatus)
+	r.waitFailedBefore = failedBefore
+
+	return libstack.WaitResult{Status: status}
+}
+
+func TestDockerSwarmStackService_Deploy_PassesFailedTasksReadBeforeDeployToWait(t *testing.T) {
+	t.Parallel()
+
+	const stackName = "my-stack"
+
+	failedBefore := map[string]struct{}{"old-task": {}}
+	swarmDeployer := &recordingSwarmDeployer{failedTaskIDs: failedBefore}
+	service := NewDockerSwarmStackService()
+	service.swarmDeployer = swarmDeployer
+
+	require.NoError(t, service.Deploy(t.Context(), stackName, nil, deployer.DeployOptions{}))
+	service.WaitForStatus(t.Context(), stackName, libstack.StatusRunning, deployer.CheckStatusOptions{})
+
+	assert.Equal(t, []string{callFailedTaskIDs, callDeploy, callWaitForStatus}, swarmDeployer.calls)
+	assert.Equal(t, failedBefore, swarmDeployer.waitFailedBefore)
 }
