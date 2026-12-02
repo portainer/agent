@@ -85,7 +85,7 @@ The agent also exposes the following endpoints:
 * `/websocket/attach` (*GET*): WebSocket attach endpoint (for container console usage)
 * `/websocket/exec` (*GET*): WebSocket exec endpoint (for container console usage)
 
-Note: The `/browse/*` endpoints can be used to manage a filesystem. By default, it allows manipulation of files in Docker volumes (available under `/var/run/docker/volumes` when bind-mounted in the agent container) but can also manipulate files anywhere on the filesystem. 
+Note: The `/browse/*` endpoints can be used to manage a filesystem. By default, it allows manipulation of files in Docker volumes (available under `/var/run/docker/volumes` when bind-mounted in the agent container) but can also manipulate files anywhere on the filesystem. An agent running on Kubernetes does not serve them.
 
 ### Agent API version
 

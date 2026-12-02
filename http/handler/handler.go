@@ -30,8 +30,8 @@ import (
 // Redirection to sub handlers is done in the ServeHTTP function.
 type Handler struct {
 	agentHandler           *httpagenthandler.Handler
-	browseHandler          *browse.Handler
-	browseHandlerV1        *browse.Handler
+	browseHandler          http.Handler
+	browseHandlerV1        http.Handler
 	dockerProxyHandler     *docker.Handler
 	dockerhubHandler       *dockerhub.Handler
 	keyHandler             *key.Handler
@@ -65,10 +65,19 @@ func NewHandler(config *Config) *Handler {
 	agentProxy := proxy.NewAgentProxy(config.ClusterService, config.RuntimeConfiguration, config.UseTLS)
 	notaryService := security.NewNotaryService(config.SignatureService, true)
 
+	// A Kubernetes agent has no volumes to browse, and its own files include its
+	// service account token.
+	var browseHandler, browseHandlerV1 http.Handler
+	if config.ContainerPlatform == agent.PlatformKubernetes {
+		browseHandler, browseHandlerV1 = http.NotFoundHandler(), http.NotFoundHandler()
+	} else {
+		browseHandler, browseHandlerV1 = browse.NewHandler(agentProxy, notaryService), browse.NewHandlerV1(agentProxy, notaryService)
+	}
+
 	return &Handler{
 		agentHandler:           httpagenthandler.NewHandler(config.ClusterService, notaryService),
-		browseHandler:          browse.NewHandler(agentProxy, notaryService),
-		browseHandlerV1:        browse.NewHandlerV1(agentProxy, notaryService),
+		browseHandler:          browseHandler,
+		browseHandlerV1:        browseHandlerV1,
 		dockerProxyHandler:     docker.NewHandler(config.ClusterService, config.RuntimeConfiguration, notaryService, config.UseTLS),
 		dockerhubHandler:       dockerhub.NewHandler(notaryService, config.PullLimitCheckDisabled),
 		diagnosticsHandler:     diagnostics.NewHandler(config.ContainerPlatform, config.EdgeManager, notaryService),
