@@ -18,6 +18,7 @@ const (
 	EnvKeyClusterProbeInterval         = "AGENT_CLUSTER_PROBE_INTERVAL"
 	EnvKeyAgentSecret                  = "AGENT_SECRET"
 	EnvKeyAgentSecurityShutdown        = "AGENT_SECRET_TIMEOUT"
+	EnvKeyAgentReadTimeout             = "AGENT_READ_TIMEOUT"
 	EnvKeyDataPath                     = "DATA_PATH"
 	EnvKeyEdge                         = "EDGE"
 	EnvKeyEdgeAsync                    = "EDGE_ASYNC"
@@ -66,6 +67,7 @@ var (
 	fAgentServerAddr        = kingpin.Flag("host", EnvKeyAgentHost+" address on which the agent API will be exposed").Envar(EnvKeyAgentHost).Default(agent.DefaultAgentAddr).IP()
 	fAgentServerPort        = kingpin.Flag("port", EnvKeyAgentPort+" port on which the agent API will be exposed").Envar(EnvKeyAgentPort).Default(agent.DefaultAgentPort).Int()
 	fAgentSecurityShutdown  = kingpin.Flag("secret-timeout", EnvKeyAgentSecurityShutdown+" the duration after which the agent will be shutdown if not associated or secured by AGENT_SECRET. (defaults to 72h)").Envar(EnvKeyAgentSecurityShutdown).Default(agent.DefaultAgentSecurityShutdown).Duration()
+	fAgentReadTimeout       = kingpin.Flag("read-timeout", EnvKeyAgentReadTimeout+" the maximum duration for reading the entire HTTP request, including the body. (defaults to 120s)").Envar(EnvKeyAgentReadTimeout).Default(agent.DefaultReadTimeout).Duration()
 	fClusterAddress         = kingpin.Flag("cluster-addr", EnvKeyClusterAddr+" address (in the IP:PORT format) of an existing agent to join the agent cluster. When deploying the agent as a Docker Swarm service, we can leverage the internal Docker DNS to automatically join existing agents or form a cluster by using tasks.<AGENT_SERVICE_NAME>:<AGENT_PORT> as the address").Envar(EnvKeyClusterAddr).String()
 	fClusterProbeTimeout    = kingpin.Flag("agent-cluster-timeout", EnvKeyClusterProbeTimeout+" timeout interval for receiving agent member probe responses (only change this setting if you know what you're doing)").Envar(EnvKeyClusterProbeTimeout).Default(agent.DefaultClusterProbeTimeout).Duration()
 	fClusterProbeInterval   = kingpin.Flag("agent-cluster-interval", EnvKeyClusterProbeInterval+" interval for repeating failed agent member probe (only change this setting if you know what you're doing)").Envar(EnvKeyClusterProbeInterval).Default(agent.DefaultClusterProbeInterval).Duration()
@@ -145,6 +147,7 @@ func (parser EnvOptionParser) Options() (*agent.Options, error) {
 		AgentServerAddr:              fAgentServerAddr.String(),
 		AgentServerPort:              strconv.Itoa(*fAgentServerPort),
 		AgentSecurityShutdown:        *fAgentSecurityShutdown,
+		ReadTimeout:                  *fAgentReadTimeout,
 		ClusterAddress:               *fClusterAddress,
 		ClusterProbeTimeout:          *fClusterProbeTimeout,
 		ClusterProbeInterval:         *fClusterProbeInterval,

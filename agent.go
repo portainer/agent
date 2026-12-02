@@ -85,6 +85,7 @@ type (
 		AgentServerAddr              string
 		AgentServerPort              string
 		AgentSecurityShutdown        time.Duration
+		ReadTimeout                  time.Duration
 		ClusterAddress               string
 		ClusterProbeTimeout          time.Duration
 		ClusterProbeInterval         time.Duration
@@ -242,6 +243,8 @@ const (
 	DefaultLogLevel = "INFO"
 	// DefaultAgentSecurityShutdown is the default time after which the API server will shut down if not associated with a Portainer instance
 	DefaultAgentSecurityShutdown = "72h"
+	// DefaultReadTimeout is the default HTTP server read timeout
+	DefaultReadTimeout = "120s"
 	// DefaultEdgeSecurityShutdown is the default time after which the Edge server will shut down if no key is specified
 	DefaultEdgeSecurityShutdown = 15
 	// DefaultEdgeServerAddr is the default address used by the Edge server.

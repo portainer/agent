@@ -81,11 +81,16 @@ func (server *APIServer) Start(edgeMode bool) error {
 		PullLimitCheckDisabled: server.agentOptions.PullLimitCheckDisabled,
 	}
 
+	readTimeout := 120 * time.Second
+	if server.agentOptions != nil && server.agentOptions.ReadTimeout > 0 {
+		readTimeout = server.agentOptions.ReadTimeout
+	}
+
 	httpHandler := handler.NewHandler(config)
 	httpServer := &http.Server{
 		Addr:         server.addr + ":" + server.port,
 		Handler:      httpHandler,
-		ReadTimeout:  120 * time.Second,
+		ReadTimeout:  readTimeout,
 		WriteTimeout: 30 * time.Minute,
 		IdleTimeout:  15 * time.Minute,
 	}
@@ -94,6 +99,7 @@ func (server *APIServer) Start(edgeMode bool) error {
 		Str("server_addr", server.addr).
 		Str("server_port", server.port).
 		Bool("use_tls", config.UseTLS).
+		Dur("read_timeout", readTimeout).
 		Str("api_version", agent.Version).
 		Msg("starting Agent API server")
 
