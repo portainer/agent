@@ -1,9 +1,12 @@
 package websocket
 
 import (
+	"context"
+
 	"github.com/portainer/agent"
 	"github.com/portainer/agent/http/security"
 	"github.com/portainer/agent/kubernetes"
+	"github.com/portainer/portainer/pkg/agentsign"
 	httperror "github.com/portainer/portainer/pkg/libhttp/error"
 
 	"github.com/gorilla/mux"
@@ -17,7 +20,13 @@ type (
 		clusterService       agent.ClusterService
 		connectionUpgrader   websocket.Upgrader
 		runtimeConfiguration *agent.RuntimeConfig
-		kubeClient           *kubernetes.KubeClient
+		kubeClient           podExecClient
+		notaryService        *security.NotaryService
+	}
+
+	podExecClient interface {
+		CheckExecTarget(ctx context.Context, reason agentsign.Reason, namespace, podName string) error
+		StartExecProcess(params kubernetes.ExecProcessParams) error
 	}
 
 	execStartOperationPayload struct {
@@ -34,6 +43,7 @@ func NewHandler(clusterService agent.ClusterService, config *agent.RuntimeConfig
 		clusterService:       clusterService,
 		runtimeConfiguration: config,
 		kubeClient:           kubeClient,
+		notaryService:        notaryService,
 	}
 
 	h.Handle("/websocket/attach", notaryService.DigitalSignatureVerification(httperror.LoggerHandler(h.websocketAttach)))

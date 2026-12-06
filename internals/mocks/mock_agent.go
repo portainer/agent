@@ -10,6 +10,7 @@
 package mocks
 
 import (
+	ecdsa "crypto/ecdsa"
 	reflect "reflect"
 	time "time"
 
@@ -187,6 +188,21 @@ func (m *MockDigitalSignatureService) IsAssociated() bool {
 func (mr *MockDigitalSignatureServiceMockRecorder) IsAssociated() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IsAssociated", reflect.TypeOf((*MockDigitalSignatureService)(nil).IsAssociated))
+}
+
+// PublicKey mocks base method.
+func (m *MockDigitalSignatureService) PublicKey(key string) (*ecdsa.PublicKey, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PublicKey", key)
+	ret0, _ := ret[0].(*ecdsa.PublicKey)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PublicKey indicates an expected call of PublicKey.
+func (mr *MockDigitalSignatureServiceMockRecorder) PublicKey(key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PublicKey", reflect.TypeOf((*MockDigitalSignatureService)(nil).PublicKey), key)
 }
 
 // VerifySignature mocks base method.

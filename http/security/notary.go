@@ -3,15 +3,35 @@ package security
 import (
 	"errors"
 	"net/http"
+	"sync"
+	"sync/atomic"
 
 	"github.com/portainer/agent"
+	"github.com/portainer/portainer/pkg/agentsign"
 	"github.com/portainer/portainer/pkg/fips"
 	httperror "github.com/portainer/portainer/pkg/libhttp/error"
 )
 
+var errNoTrustedKey = errors.New("request signatures need the standard signature check, which is off in FIPS mode")
+
 type NotaryService struct {
 	signatureService      agent.DigitalSignatureService
 	signatureVerification bool
+	fipsMode              bool
+
+	// unverifiedReasonWarning logs, once per agent run, that FIPS mode
+	// accepts privileged reasons unverified.
+	unverifiedReasonWarning sync.Once
+
+	// strict is set by the first privileged reason the agent accepts, which
+	// only a server that sends an identity on every request can send. Until
+	// then, a request without an identity comes from an older server and runs
+	// as the agent's own service account. It is never unset.
+	strict atomic.Bool
+
+	// legacyServerWarning logs, once per agent run, that a request without an
+	// identity ran as the agent's own service account.
+	legacyServerWarning sync.Once
 }
 
 func NewNotaryService(signatureService agent.DigitalSignatureService, signatureVerification bool) *NotaryService {
@@ -22,6 +42,7 @@ func newNotaryService(signatureService agent.DigitalSignatureService, signatureV
 	return &NotaryService{
 		signatureVerification: signatureVerification && !fipsMode,
 		signatureService:      signatureService,
+		fipsMode:              fipsMode,
 	}
 }
 
@@ -47,4 +68,20 @@ func (service *NotaryService) DigitalSignatureVerification(next http.Handler) ht
 
 		return nil
 	})
+}
+
+// VerifyRequestSignature checks r's per-request signature of body, made with
+// the key DigitalSignatureVerification trusted for the same request, and
+// returns the reason the signature names.
+func (service *NotaryService) VerifyRequestSignature(r *http.Request, body []byte) (agentsign.Reason, error) {
+	if !service.signatureVerification {
+		return "", errNoTrustedKey
+	}
+
+	key, err := service.signatureService.PublicKey(r.Header.Get(agent.HTTPPublicKeyHeaderName))
+	if err != nil {
+		return "", err
+	}
+
+	return agentsign.Verify(r, body, key)
 }

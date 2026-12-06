@@ -18,6 +18,8 @@ var (
 	_ deployer.Deployer = &KubernetesDeployer{}
 
 	serviceAccountTokenFile = defaultServiceAccountTokenFile
+
+	errEmptyToken = errors.New("a Kubernetes service account token is required")
 )
 
 // KubernetesDeployer represents a service to deploy resources inside a Kubernetes environment.
@@ -51,12 +53,12 @@ func (deployer *KubernetesDeployer) operation(_ context.Context, _ string, manif
 			return errors.Wrap(err, "failed to create kubectl client with kubeconfig")
 		}
 	} else {
-		token, err := os.ReadFile(serviceAccountTokenFile)
+		token, err := agentServiceAccountToken()
 		if err != nil {
-			return errors.Wrap(err, "failed to read service account token")
+			return err
 		}
 
-		clientAccess, insecure := libkubectl.NewClientAccess(libkubectl.InClusterServerURL, string(token))
+		clientAccess, insecure := libkubectl.NewClientAccess(libkubectl.InClusterServerURL, token)
 		client, err = libkubectl.NewClient(clientAccess, namespace, "", insecure)
 		if err != nil {
 			return errors.Wrap(err, "failed to create kubectl client")
@@ -118,10 +120,15 @@ func (deployer *KubernetesDeployer) Validate(ctx context.Context, name string, m
 	return nil
 }
 
-// DeployRawConfig will deploy a Kubernetes manifest inside a specific namespace
-// it will use kubectl to deploy the manifest and receives a raw config.
-// kubectl uses in-cluster config.
+// DeployRawConfig applies the raw manifest config inside namespace with kubectl,
+// against the in-cluster API server, as the service account whose token is
+// token. An empty token is refused: kubectl would send no credentials and run
+// as the anonymous user.
 func (deployer *KubernetesDeployer) DeployRawConfig(token, config string, namespace string) ([]byte, error) {
+	if token == "" {
+		return nil, errEmptyToken
+	}
+
 	host := os.Getenv(agent.KubernetesServiceHost)
 	if host == "" {
 		return nil, fmt.Errorf("%s env var is not defined", agent.KubernetesServiceHost)
@@ -148,6 +155,29 @@ func (deployer *KubernetesDeployer) DeployRawConfig(token, config string, namesp
 	}
 
 	return nil, nil
+}
+
+// DeployRawConfigAsAgent is DeployRawConfig as the agent's own service account.
+func (deployer *KubernetesDeployer) DeployRawConfigAsAgent(config string, namespace string) ([]byte, error) {
+	token, err := agentServiceAccountToken()
+	if err != nil {
+		return nil, err
+	}
+
+	return deployer.DeployRawConfig(token, config, namespace)
+}
+
+func agentServiceAccountToken() (string, error) {
+	token, err := os.ReadFile(serviceAccountTokenFile)
+	if err != nil {
+		return "", errors.Wrap(err, "failed to read service account token")
+	}
+
+	if len(token) == 0 {
+		return "", errEmptyToken
+	}
+
+	return string(token), nil
 }
 
 func (service *KubernetesDeployer) GetEdgeStacks(ctx context.Context) ([]agent.EdgeStack, error) {

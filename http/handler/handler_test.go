@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -45,6 +46,8 @@ type acceptAllSignatures struct{}
 func (acceptAllSignatures) IsAssociated() bool { return true }
 
 func (acceptAllSignatures) VerifySignature(_, _ string) (bool, error) { return true, nil }
+
+func (acceptAllSignatures) PublicKey(_ string) (*ecdsa.PublicKey, error) { return nil, nil }
 
 func TestBrowseRoutesAreServedOnlyOnDocker(t *testing.T) {
 	fips.InitFIPS(false)

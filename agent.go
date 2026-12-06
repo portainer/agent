@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"crypto/ecdsa"
 	"time"
 )
 
@@ -181,6 +182,9 @@ type (
 	DigitalSignatureService interface {
 		IsAssociated() bool
 		VerifySignature(signature, key string) (bool, error)
+		// PublicKey returns the key VerifySignature checks a signature with,
+		// given the key sent with it.
+		PublicKey(key string) (*ecdsa.PublicKey, error)
 	}
 
 	// DockerInfoService is used to retrieve information from a Docker environment.

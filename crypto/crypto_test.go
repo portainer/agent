@@ -151,3 +151,31 @@ func TestGenerateCertsForHost(t *testing.T) {
 	require.Contains(t, cert.DNSNames, "localhost")
 	require.Equal(t, "127.0.0.1", cert.IPAddresses[0].String())
 }
+
+func TestPublicKey_PinnedWithoutSecret(t *testing.T) {
+	t.Parallel()
+
+	trustedKey, trustedSig, trusted := generateKeyAndSignature(t, agent.PortainerAgentSignatureMessage)
+	otherKey, _, _ := generateKeyAndSignature(t, agent.PortainerAgentSignatureMessage)
+	svc := NewECDSAService("")
+
+	valid, err := svc.VerifySignature(trustedSig, trustedKey)
+	require.NoError(t, err)
+	require.True(t, valid)
+
+	// Once a key is pinned, the key sent with a request doesn't change it.
+	key, err := svc.PublicKey(otherKey)
+	require.NoError(t, err)
+	require.True(t, key.Equal(&trusted.PublicKey))
+}
+
+func TestPublicKey_SentKeyWithSecret(t *testing.T) {
+	t.Parallel()
+
+	sentKey, _, sent := generateKeyAndSignature(t, "mysecret")
+	svc := NewECDSAService("mysecret")
+
+	key, err := svc.PublicKey(sentKey)
+	require.NoError(t, err)
+	require.True(t, key.Equal(&sent.PublicKey))
+}

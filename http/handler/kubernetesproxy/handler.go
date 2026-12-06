@@ -13,6 +13,7 @@ import (
 type Handler struct {
 	*mux.Router
 	kubernetesProxy http.Handler
+	notaryService   *security.NotaryService
 }
 
 // NewHandler returns a new instance of Handler.
@@ -21,6 +22,7 @@ func NewHandler(notaryService *security.NotaryService) *Handler {
 	h := &Handler{
 		Router:          mux.NewRouter(),
 		kubernetesProxy: proxy.NewKubernetesProxy(),
+		notaryService:   notaryService,
 	}
 
 	h.PathPrefix("/").Handler(notaryService.DigitalSignatureVerification(httperror.LoggerHandler(h.kubernetesOperation)))

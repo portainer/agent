@@ -13,6 +13,7 @@ import (
 type Handler struct {
 	*mux.Router
 	kubernetesDeployer *exec.KubernetesDeployer
+	notaryService      *security.NotaryService
 }
 
 // NewHandler returns a pointer to an Handler
@@ -20,6 +21,7 @@ func NewHandler(notaryService *security.NotaryService, kubernetesDeployer *exec.
 	h := &Handler{
 		Router:             mux.NewRouter(),
 		kubernetesDeployer: kubernetesDeployer,
+		notaryService:      notaryService,
 	}
 
 	h.Handle("/kubernetes/stack",

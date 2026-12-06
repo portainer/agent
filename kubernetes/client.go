@@ -89,6 +89,8 @@ func BuildLocalClient() (*kubernetes.Clientset, error) {
 
 // ExecProcessParams holds parameters for StartExecProcess.
 type ExecProcessParams struct {
+	// Token is the user's service account token. Empty runs the exec as the
+	// agent's own account, which callers allow only after CheckExecTarget.
 	Token         string
 	Namespace     string
 	PodName       string

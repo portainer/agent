@@ -57,6 +57,12 @@ func (service *ECDSAService) VerifySignature(signature, key string) (bool, error
 	return service.decodeAndVerifySignature(signature, publicKey)
 }
 
+// PublicKey returns the key VerifySignature checks a signature with: the key
+// pinned by the first verified request, or with a secret, key itself.
+func (service *ECDSAService) PublicKey(key string) (*ecdsa.PublicKey, error) {
+	return service.decodeAndParsePublicKey(key)
+}
+
 func (service *ECDSAService) decodeAndParsePublicKey(key string) (*ecdsa.PublicKey, error) {
 	service.mu.Lock()
 	defer service.mu.Unlock()

@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/portainer/agent"
 	"github.com/portainer/agent/kubernetes"
 	kubecli "github.com/portainer/portainer/api/kubernetes/cli"
 	"github.com/portainer/portainer/api/logs"
@@ -38,7 +37,23 @@ func (handler *Handler) websocketPodExec(w http.ResponseWriter, r *http.Request)
 		return httperror.BadRequest("Invalid query parameter: command", err)
 	}
 
-	token := r.Header.Get(agent.HTTPKubernetesSATokenHeaderName)
+	// A websocket handshake has no body for the signature to cover.
+	identity, herr := handler.notaryService.ResolveKubernetesIdentity(r, nil)
+	if herr != nil {
+		return herr
+	}
+
+	if identity.Privileged() {
+		if err := handler.kubeClient.CheckExecTarget(r.Context(), identity.Reason, namespace, podName); err != nil {
+			if errors.Is(err, kubernetes.ErrExecTargetRefused) {
+				return httperror.Forbidden("The privileged reason does not allow an exec into this pod", err)
+			}
+
+			return httperror.InternalServerError("Unable to check the exec target pod", err)
+		}
+
+		log.Debug().Str("reason", string(identity.Reason)).Str("namespace", namespace).Str("pod", podName).Str("container", containerName).Msg("privileged pod exec")
+	}
 
 	commandArray := ws.SplitExecCommand(command)
 
@@ -61,7 +76,8 @@ func (handler *Handler) websocketPodExec(w http.ResponseWriter, r *http.Request)
 	go ws.StreamFromReaderToWebsocket(websocketConn, stdoutReader, errorChan)
 	go func() {
 		err := handler.kubeClient.StartExecProcess(kubernetes.ExecProcessParams{
-			Token:         token,
+			// A privileged identity has no token, so the exec runs as the agent's own account.
+			Token:         identity.Token,
 			Namespace:     namespace,
 			PodName:       podName,
 			ContainerName: containerName,

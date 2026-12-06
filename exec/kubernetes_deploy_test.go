@@ -70,6 +70,72 @@ func TestDeployRawConfig_BuildsClientAndReachesTheServer(t *testing.T) {
 	assert.Contains(t, err.Error(), "failed to execute kubectl apply command")
 }
 
+// With no token, kubectl would send no credentials and run as the anonymous
+// user, so DeployRawConfig refuses before building a client.
+func TestDeployRawConfig_RefusesAnEmptyToken(t *testing.T) {
+	t.Setenv(agent.KubernetesServiceHost, "127.0.0.1")
+	t.Setenv(agent.KubernetesServicePortHttps, "0")
+
+	deployer := &KubernetesDeployer{}
+
+	_, err := deployer.DeployRawConfig("", "apiVersion: v1\nkind: Namespace", "default")
+
+	require.ErrorIs(t, err, errEmptyToken)
+}
+
+// DeployRawConfigAsAgent deploys with the agent's own service account token:
+// it gets past the empty-token check and fails only on the missing API server
+// address.
+func TestDeployRawConfigAsAgent_UsesTheAgentToken(t *testing.T) {
+	t.Setenv(agent.KubernetesServiceHost, "")
+
+	tokenFile := filesystem.JoinPaths(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("agent-token"), 0o600))
+
+	original := serviceAccountTokenFile
+	t.Cleanup(func() { serviceAccountTokenFile = original })
+	serviceAccountTokenFile = tokenFile
+
+	deployer := &KubernetesDeployer{}
+
+	_, err := deployer.DeployRawConfigAsAgent("apiVersion: v1\nkind: Namespace", "default")
+
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errEmptyToken)
+	assert.Contains(t, err.Error(), agent.KubernetesServiceHost)
+}
+
+func TestDeployRawConfigAsAgent_MissingTokenFile(t *testing.T) {
+	original := serviceAccountTokenFile
+	t.Cleanup(func() { serviceAccountTokenFile = original })
+	serviceAccountTokenFile = filesystem.JoinPaths(t.TempDir(), "missing-token")
+
+	deployer := &KubernetesDeployer{}
+
+	_, err := deployer.DeployRawConfigAsAgent("apiVersion: v1\nkind: Namespace", "default")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to read service account token")
+}
+
+// An empty token file must not run kubectl as the anonymous user.
+func TestOperation_EmptyTokenFile(t *testing.T) {
+	t.Setenv("DEV_KUBECONFIG_PATH", "")
+
+	tokenFile := filesystem.JoinPaths(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, nil, 0o600))
+
+	original := serviceAccountTokenFile
+	t.Cleanup(func() { serviceAccountTokenFile = original })
+	serviceAccountTokenFile = tokenFile
+
+	deployer := &KubernetesDeployer{}
+
+	err := deployer.operation(t.Context(), "", []string{"apiVersion: v1\nkind: Namespace"}, "apply", "default")
+
+	require.ErrorIs(t, err, errEmptyToken)
+}
+
 type mockKubectlClient struct {
 	applyFunc          func(ctx context.Context, files []string) error
 	deleteFunc         func(ctx context.Context, files []string) error
