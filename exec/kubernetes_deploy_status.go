@@ -30,9 +30,12 @@ func (service *KubernetesDeployer) WaitForStatus(ctx context.Context, name strin
 		return service.helmDeployer.WaitForStatus(ctx, name, requiredStatus, options)
 	}
 
+	// The latest reason a container is still waiting, e.g. an image pull error, reported on timeout
+	var waitingMessage string
+
 	for {
 		if ctx.Err() != nil {
-			return libstack.WaitResult{Status: requiredStatus, ErrorMsg: "failed to wait for status: " + ctx.Err().Error()}
+			return libstack.WaitResult{Status: requiredStatus, ErrorMsg: waitTimeoutMessage(ctx.Err(), waitingMessage)}
 		}
 
 		time.Sleep(1 * time.Second)
@@ -55,8 +58,13 @@ func (service *KubernetesDeployer) WaitForStatus(ctx context.Context, name strin
 			return libstack.WaitResult{Status: status}
 		}
 
-		if workloadError != "" {
+		if status == libstack.StatusError && workloadError != "" {
 			return libstack.WaitResult{Status: requiredStatus, ErrorMsg: workloadError}
+		}
+
+		waitingMessage = ""
+		if status == libstack.StatusStarting {
+			waitingMessage = workloadError
 		}
 
 		log.Debug().
@@ -65,6 +73,15 @@ func (service *KubernetesDeployer) WaitForStatus(ctx context.Context, name strin
 			Str("status", string(status)).
 			Msg("waiting for status")
 	}
+}
+
+func waitTimeoutMessage(ctxErr error, waitingMessage string) string {
+	message := "failed to wait for status: " + ctxErr.Error()
+	if waitingMessage == "" {
+		return message
+	}
+
+	return message + ": " + waitingMessage
 }
 
 func (service *KubernetesDeployer) getStatusForYAML(requiredStatus libstack.Status, options deployer.CheckStatusOptions) (libstack.Status, string, error) {

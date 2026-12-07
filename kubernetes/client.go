@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/portainer/portainer/pkg/libstack"
@@ -147,6 +148,8 @@ func (kcl *KubeClient) StartExecProcess(params ExecProcessParams) error {
 	return nil
 }
 
+const maxStartingMessages = 3
+
 type ResourceStatus struct {
 	Status  libstack.Status
 	Message string
@@ -268,9 +271,18 @@ func (kcl *KubeClient) inferWorkloadStatusByPods(namespace string, name string, 
 		}
 	}
 
+	return AggregateStatuses(podsContainerStatuses(pods.Items))
+}
+
+// podsContainerStatuses lists the newest pods first, so after a redeploy the new version's reasons lead the message
+func podsContainerStatuses(pods []corev1.Pod) []ResourceStatus {
+	slices.SortStableFunc(pods, func(a, b corev1.Pod) int {
+		return b.CreationTimestamp.Compare(a.CreationTimestamp.Time)
+	})
+
 	containerStatuses := make([]ResourceStatus, 0)
 
-	for _, pod := range pods.Items {
+	for _, pod := range pods {
 		for _, status := range pod.Status.ContainerStatuses {
 			if status.Ready || status.State.Running != nil {
 				containerStatuses = append(containerStatuses, ResourceStatus{
@@ -282,7 +294,7 @@ func (kcl *KubeClient) inferWorkloadStatusByPods(namespace string, name string, 
 			if status.RestartCount == 0 && status.State.Waiting != nil {
 				containerStatuses = append(containerStatuses, ResourceStatus{
 					Status:  libstack.StatusStarting,
-					Message: status.State.Waiting.Message,
+					Message: waitingMessage(status.State.Waiting),
 				})
 				continue
 			}
@@ -308,18 +320,23 @@ func (kcl *KubeClient) inferWorkloadStatusByPods(namespace string, name string, 
 		}
 	}
 
-	return AggregateStatuses(containerStatuses)
+	return containerStatuses
 }
 
 func AggregateStatuses(statuses []ResourceStatus) ResourceStatus {
 	statusCounts := make(map[libstack.Status]int)
 	totalCount := len(statuses)
 	var errorMessage strings.Builder
+	var startingMessages []string
 
 	for _, status := range statuses {
 		statusCounts[status.Status] += 1
 		if status.Status == libstack.StatusError {
 			errorMessage.WriteString(status.Message + "\n")
+		}
+
+		if status.Status == libstack.StatusStarting && status.Message != "" && !slices.Contains(startingMessages, status.Message) {
+			startingMessages = append(startingMessages, status.Message)
 		}
 	}
 
@@ -327,7 +344,7 @@ func AggregateStatuses(statuses []ResourceStatus) ResourceStatus {
 	case statusCounts[libstack.StatusError] > 0:
 		return ResourceStatus{Status: libstack.StatusError, Message: errorMessage.String()}
 	case statusCounts[libstack.StatusStarting] > 0:
-		return ResourceStatus{Status: libstack.StatusStarting}
+		return ResourceStatus{Status: libstack.StatusStarting, Message: startingMessage(startingMessages)}
 	case statusCounts[libstack.StatusRemoving] > 0:
 		return ResourceStatus{Status: libstack.StatusRemoving}
 	case statusCounts[libstack.StatusCompleted] == totalCount:
@@ -341,6 +358,23 @@ func AggregateStatuses(statuses []ResourceStatus) ResourceStatus {
 	default:
 		return ResourceStatus{Status: libstack.StatusUnknown}
 	}
+}
+
+// startingMessage keeps the first few distinct waiting reasons so the message fits the Error cell
+func startingMessage(messages []string) string {
+	if len(messages) <= maxStartingMessages {
+		return strings.Join(messages, "; ")
+	}
+
+	return fmt.Sprintf("%s; and %d more", strings.Join(messages[:maxStartingMessages], "; "), len(messages)-maxStartingMessages)
+}
+
+func waitingMessage(waiting *corev1.ContainerStateWaiting) string {
+	if waiting.Reason == "" || waiting.Message == "" {
+		return waiting.Reason + waiting.Message
+	}
+
+	return waiting.Reason + ": " + waiting.Message
 }
 
 func podLastTerminationReasonToLibstackStatus(reason string) libstack.Status {
