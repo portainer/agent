@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	"github.com/portainer/portainer/pkg/libstack"
 
 	"github.com/rs/zerolog"
+	zlog "github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -83,6 +85,7 @@ func TestStackManager_pullImages(t *testing.T) {
 			FileFolder:   "/path/to/stack",
 			StackPayload: edge.StackPayload{
 				PrePullImage: true,
+				RetryDeploy:  true,
 			},
 		}
 
@@ -248,6 +251,150 @@ func TestStackManager_deployStack(t *testing.T) {
 		assert.Equal(t, StatusError, stack.Status)
 		assert.Equal(t, actionIdle, stack.Action)
 	})
+
+	t.Run("Throttled pass sends no status", func(t *testing.T) {
+		stack := &edgeStack{
+			DeployCount:  perHourRetries + 1,
+			Status:       StatusPending,
+			StackPayload: edge.StackPayload{RetryDeploy: true},
+		}
+
+		manager.deployStack(t.Context(), stack, "my-stack", "/path/to/stack/stack.yml")
+
+		assert.Equal(t, StatusRetry, stack.Status)
+	})
+}
+
+func TestStackManager_pullImages_RetryPolicy(t *testing.T) {
+	t.Parallel()
+
+	const retryPeriodSeconds = 600
+
+	tests := []struct {
+		name          string
+		payload       edge.StackPayload
+		firstAction   time.Time
+		expectRetry   bool
+		expectedError string
+	}{
+		{
+			name:          "pre-pull with retry off fails on the first error",
+			payload:       edge.StackPayload{PrePullImage: true},
+			firstAction:   time.Now(),
+			expectedError: "failed to pull image: pull failed",
+		},
+		{
+			name:          "re-pull with retry off fails on the first error",
+			payload:       edge.StackPayload{RePullImage: true},
+			firstAction:   time.Now(),
+			expectedError: "failed to pull image: pull failed",
+		},
+		{
+			name:        "retry on keeps retrying within the retry period",
+			payload:     edge.StackPayload{PrePullImage: true, RetryDeploy: true, RetryPeriod: retryPeriodSeconds},
+			firstAction: time.Now(),
+			expectRetry: true,
+		},
+		{
+			name:          "retry on fails once the retry period ends",
+			payload:       edge.StackPayload{PrePullImage: true, RetryDeploy: true, RetryPeriod: retryPeriodSeconds},
+			firstAction:   time.Now().Add(-(retryPeriodSeconds + 1) * time.Second),
+			expectedError: "failed to pull image: pull failed",
+		},
+		{
+			name:        "agent update stack keeps retrying with retry off",
+			payload:     edge.StackPayload{PrePullImage: true, EdgeUpdateID: 1},
+			firstAction: time.Now(),
+			expectRetry: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+
+			mockDeployer := mocks.NewMockDeployer(ctrl)
+			mockPortainerClient := mocks.NewMockPortainerClient(ctrl)
+
+			manager := &StackManager{
+				deployer:        mockDeployer,
+				portainerClient: mockPortainerClient,
+			}
+
+			stack := &edgeStack{
+				StackPayload: tt.payload,
+				Status:       StatusPending,
+				FirstAction:  tt.firstAction,
+			}
+
+			mockDeployer.EXPECT().Pull(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(errors.New("pull failed"))
+
+			if !tt.expectRetry {
+				mockPortainerClient.EXPECT().SetEdgeStackStatus(stack.ID, stack.Version, portainer.EdgeStackStatusError, stack.RollbackTo, tt.expectedError).Return(nil)
+			}
+
+			err := manager.pullImages(t.Context(), stack, "my-stack", "/path/to/stack/stack.yml")
+			require.Error(t, err)
+			assert.False(t, stack.PullFinished)
+
+			if tt.expectRetry {
+				assert.Equal(t, StatusRetry, stack.Status)
+			} else {
+				assert.Equal(t, StatusError, stack.Status)
+			}
+		})
+	}
+}
+
+// Not parallel: it swaps the global logger, and parallel tests only start once the serial ones are done
+func TestStackManager_failureLogsNameTheStack(t *testing.T) {
+	var logs bytes.Buffer
+
+	originalLogger := zlog.Logger
+	zlog.Logger = zerolog.New(&logs)
+	t.Cleanup(func() { zlog.Logger = originalLogger })
+
+	ctrl := gomock.NewController(t)
+	mockDeployer := mocks.NewMockDeployer(ctrl)
+	mockPortainerClient := mocks.NewMockPortainerClient(ctrl)
+
+	manager := &StackManager{
+		deployer:        mockDeployer,
+		portainerClient: mockPortainerClient,
+	}
+
+	stack := &edgeStack{
+		StackPayload: edge.StackPayload{ID: 7, PrePullImage: true},
+		Status:       StatusPending,
+	}
+	stackName := "edge_my-stack"
+
+	mockDeployer.EXPECT().Pull(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(errors.New("pull failed"))
+	mockDeployer.EXPECT().Deploy(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(errors.New("deploy failed"))
+	mockPortainerClient.EXPECT().SetEdgeStackStatus(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+
+	require.Error(t, manager.pullImages(t.Context(), stack, stackName, "stack.yml"))
+	manager.deployStack(t.Context(), stack, stackName, "stack.yml")
+
+	type logEntry struct {
+		Message         string `json:"message"`
+		StackIdentifier int    `json:"stack_identifier"`
+		StackName       string `json:"stack_name"`
+	}
+
+	entries := map[string]logEntry{}
+	for line := range strings.Lines(logs.String()) {
+		var entry logEntry
+		require.NoError(t, json.Unmarshal([]byte(line), &entry))
+
+		entries[entry.Message] = entry
+	}
+
+	for _, message := range []string{"images pull failed", "stack deployment failed"} {
+		require.Contains(t, entries, message)
+		assert.Equal(t, logEntry{Message: message, StackIdentifier: 7, StackName: stackName}, entries[message])
+	}
 }
 
 func TestStackManager_checkStackStatus(t *testing.T) {

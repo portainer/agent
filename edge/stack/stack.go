@@ -558,11 +558,14 @@ func (manager *StackManager) pullImages(ctx context.Context, stack *edgeStack, s
 	if err != nil {
 		log.Error().Err(err).
 			Int("stack_identifier", stack.ID).
+			Str("stack_name", stackName).
 			Int("PullCount", stack.PullCount).
 			Msg("images pull failed")
 
+		// Agent update stacks keep retrying the pull even with retry off, so a registry hiccup doesn't fail the update
+		retryPull := stack.RetryDeploy || stack.EdgeUpdateID != 0
 		withinRetryPeriod := stack.RetryPeriod <= 0 || int(time.Since(stack.FirstAction).Seconds()) < stack.RetryPeriod
-		if stack.PullCount < maxRetries && withinRetryPeriod {
+		if retryPull && stack.PullCount < maxRetries && withinRetryPeriod {
 			stack.Status = StatusRetry
 
 			return err
@@ -605,12 +608,6 @@ func (manager *StackManager) deployStack(ctx context.Context, stack *edgeStack, 
 
 	stack.DeployCount++
 
-	if err := manager.portainerClient.SetEdgeStackStatus(stack.ID, stack.Version, portainer.EdgeStackStatusDeploying, stack.RollbackTo, ""); err != nil {
-		log.Error().Err(err).Msg("unable to update Edge stack status")
-	}
-
-	stack.Status = StatusDeploying
-
 	log.Debug().
 		Int("stack_identifier", stack.ID).
 		Bool("retry_deploy", stack.RetryDeploy).
@@ -624,6 +621,12 @@ func (manager *StackManager) deployStack(ctx context.Context, stack *edgeStack, 
 
 		return
 	}
+
+	if err := manager.portainerClient.SetEdgeStackStatus(stack.ID, stack.Version, portainer.EdgeStackStatusDeploying, stack.RollbackTo, ""); err != nil {
+		log.Error().Err(err).Msg("unable to update Edge stack status")
+	}
+
+	stack.Status = StatusDeploying
 
 	envVars := buildEnvVarsForDeployer(stack.EnvVars)
 
@@ -658,7 +661,11 @@ func (manager *StackManager) deployStack(ctx context.Context, stack *edgeStack, 
 	manager.mu.Lock()
 
 	if err != nil {
-		log.Error().Err(err).Int("DeployCount", stack.DeployCount).Msg("stack deployment failed")
+		log.Error().Err(err).
+			Int("stack_identifier", stack.ID).
+			Str("stack_name", stackName).
+			Int("DeployCount", stack.DeployCount).
+			Msg("stack deployment failed")
 
 		withinRetryPeriod := stack.RetryPeriod <= 0 || int(time.Since(stack.FirstAction).Seconds()) < stack.RetryPeriod
 		if stack.RetryDeploy && stack.DeployCount < maxRetries && withinRetryPeriod {
