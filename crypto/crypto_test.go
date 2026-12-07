@@ -150,6 +150,11 @@ func TestGenerateCertsForHost(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, cert.DNSNames, "localhost")
 	require.Equal(t, "127.0.0.1", cert.IPAddresses[0].String())
+	require.Equal(t, x509.KeyUsageDigitalSignature, cert.KeyUsage)
+
+	pubKey, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	require.True(t, ok)
+	require.Equal(t, elliptic.P384(), pubKey.Curve)
 }
 
 func TestPublicKey_PinnedWithoutSecret(t *testing.T) {

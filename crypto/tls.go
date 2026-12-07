@@ -1,8 +1,9 @@
 package crypto
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"math/big"
@@ -30,7 +31,7 @@ func (service TLSService) GenerateCertsForHost(host string) error {
 		SerialNumber:          serialNumber,
 		NotAfter:              time.Now().AddDate(1, 0, 0),
 		NotBefore:             time.Now(),
-		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 	}
@@ -39,7 +40,7 @@ func (service TLSService) GenerateCertsForHost(host string) error {
 	template.DNSNames = append(template.DNSNames, "localhost")
 	template.IPAddresses = append(template.IPAddresses, ip)
 
-	keyPair, err := rsa.GenerateKey(rand.Reader, 2048)
+	keyPair, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return err
 	}
@@ -54,7 +55,12 @@ func (service TLSService) GenerateCertsForHost(host string) error {
 		return err
 	}
 
-	return createPEMEncodedFile(agent.TLSKeyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(keyPair))
+	key, err := x509.MarshalECPrivateKey(keyPair)
+	if err != nil {
+		return err
+	}
+
+	return createPEMEncodedFile(agent.TLSKeyPath, "EC PRIVATE KEY", key)
 }
 
 func createPEMEncodedFile(path, header string, data []byte) error {
