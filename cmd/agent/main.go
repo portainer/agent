@@ -236,6 +236,10 @@ func main() {
 
 	// Security
 	signatureService := crypto.NewECDSAService(options.SharedSecret)
+	// FIPS mode turns request signature verification off, so the secret is unused there
+	if options.SharedSecret == "" && !fips.FIPSMode() {
+		log.Warn().Msg("AGENT_SECRET is not set. Any client that reaches the agent first after a restart can take it over")
+	}
 
 	if !options.EdgeMode {
 		tlsService := crypto.TLSService{}

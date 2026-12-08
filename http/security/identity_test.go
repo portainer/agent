@@ -46,6 +46,19 @@ func newSigner(t *testing.T) (*cecrypto.ECDSAService, func(path, body string) *h
 	}
 }
 
+// trustSigner pins signer's key in notary, the way the agent trusts the first
+// server whose standard signature verifies.
+func trustSigner(t *testing.T, notary *NotaryService, signer *cecrypto.ECDSAService) {
+	t.Helper()
+
+	signature, err := signer.CreateSignature(agent.PortainerAgentSignatureMessage)
+	require.NoError(t, err)
+
+	valid, err := notary.signatureService.VerifySignature(signature, signer.EncodedPublicKey())
+	require.NoError(t, err)
+	require.True(t, valid)
+}
+
 func TestResolveKubernetesIdentity(t *testing.T) {
 	t.Parallel()
 
@@ -56,9 +69,7 @@ func TestResolveKubernetesIdentity(t *testing.T) {
 	// which of them switches the agent first.
 	notary.strict.Store(true)
 
-	// The agent trusts the key of the first server that signs to it.
-	_, err := notary.signatureService.PublicKey(signer.EncodedPublicKey())
-	require.NoError(t, err)
+	trustSigner(t, notary, signer)
 
 	tests := []struct {
 		name    string
@@ -284,8 +295,7 @@ func TestResolveKubernetesIdentity_LegacyServer(t *testing.T) {
 			t.Parallel()
 
 			notary := newNotaryService(agentcrypto.NewECDSAService(""), true, tt.fipsMode)
-			_, err := notary.signatureService.PublicKey(signer.EncodedPublicKey())
-			require.NoError(t, err)
+			trustSigner(t, notary, signer)
 
 			if tt.first != nil {
 				_, herr := notary.ResolveKubernetesIdentity(tt.first(t), []byte(deployBody))

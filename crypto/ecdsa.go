@@ -6,11 +6,14 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"math/big"
 	"sync"
 
 	"github.com/portainer/agent"
 )
+
+var errNotECDSAKey = errors.New("the public key is not an ECDSA key")
 
 // ECDSAService is a service used to validate a digital signature.
 // An optional secret can be associated to this service
@@ -39,36 +42,42 @@ func (service *ECDSAService) IsAssociated() bool {
 
 // VerifySignature is used to verify a digital signature using a specified public
 // key. The public key specified as a parameter must be hexadecimal encoded.
-// The public key will be decoded and parsed as DER data. If the service is not
-// using a secret, the public key will be associated to the service so that
-// only signatures associated to this key will be considered valid.
+// The public key will be decoded and parsed as DER data. It then decodes the
+// signature (base64 encoded) and verifies it against the secret associated to
+// the service, or against the default signature if no secret is specified.
+// If the service is not using a secret, the first key with a valid signature
+// is associated to the service, so that only signatures made with this key
+// are considered valid afterwards.
 // When a secret is associated to the service, the specified key will be
 // decoded and parsed each time.
 // NOTE: this could have an impact on performance.
-// After parsing the public key, it will decode the signature (base64 encoded)
-// and verify the signature based on the secret associated to the service
-// or using the default signature if no secret is specified.
 func (service *ECDSAService) VerifySignature(signature, key string) (bool, error) {
 	publicKey, err := service.decodeAndParsePublicKey(key)
 	if err != nil {
 		return false, err
 	}
 
-	return service.decodeAndVerifySignature(signature, publicKey)
+	valid, err := service.decodeAndVerifySignature(signature, publicKey)
+	if err != nil || !valid {
+		return false, err
+	}
+
+	return service.pin(publicKey), nil
 }
 
 // PublicKey returns the key VerifySignature checks a signature with: the key
-// pinned by the first verified request, or with a secret, key itself.
+// pinned by the first verified request, or key itself.
 func (service *ECDSAService) PublicKey(key string) (*ecdsa.PublicKey, error) {
 	return service.decodeAndParsePublicKey(key)
 }
 
 func (service *ECDSAService) decodeAndParsePublicKey(key string) (*ecdsa.PublicKey, error) {
 	service.mu.Lock()
-	defer service.mu.Unlock()
+	pinnedKey := service.publicKey
+	service.mu.Unlock()
 
-	if service.publicKey != nil {
-		return service.publicKey, nil
+	if pinnedKey != nil {
+		return pinnedKey, nil
 	}
 
 	decodedKey, err := hex.DecodeString(key)
@@ -76,16 +85,34 @@ func (service *ECDSAService) decodeAndParsePublicKey(key string) (*ecdsa.PublicK
 		return nil, err
 	}
 
-	publicKey, err := x509.ParsePKIXPublicKey(decodedKey)
+	parsedKey, err := x509.ParsePKIXPublicKey(decodedKey)
 	if err != nil {
 		return nil, err
 	}
 
-	if service.secret == "" {
-		service.publicKey = publicKey.(*ecdsa.PublicKey)
+	publicKey, ok := parsedKey.(*ecdsa.PublicKey)
+	if !ok {
+		return nil, errNotECDSAKey
 	}
 
-	return publicKey.(*ecdsa.PublicKey), nil
+	return publicKey, nil
+}
+
+// pin associates publicKey with the service when no secret is set and no key
+// is pinned yet. It reports whether publicKey is the trusted key.
+func (service *ECDSAService) pin(publicKey *ecdsa.PublicKey) bool {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+
+	if service.secret != "" {
+		return true
+	}
+
+	if service.publicKey == nil {
+		service.publicKey = publicKey
+	}
+
+	return service.publicKey.Equal(publicKey)
 }
 
 func (service *ECDSAService) decodeAndVerifySignature(signature string, publicKey *ecdsa.PublicKey) (bool, error) {
