@@ -205,6 +205,20 @@ func (mr *MockPortainerClientMockRecorder) SetEdgeStackStatus(edgeStackID, versi
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetEdgeStackStatus", reflect.TypeOf((*MockPortainerClient)(nil).SetEdgeStackStatus), edgeStackID, version, edgeStackStatus, rollbackTo, errMessage)
 }
 
+// SetEdgeStackUpdaterPhase mocks base method.
+func (m *MockPortainerClient) SetEdgeStackUpdaterPhase(edgeStackID, version int, edgeStackStatus portainer.EdgeStackStatusType, phase portainer.UpdaterPhase, errMessage string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetEdgeStackUpdaterPhase", edgeStackID, version, edgeStackStatus, phase, errMessage)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetEdgeStackUpdaterPhase indicates an expected call of SetEdgeStackUpdaterPhase.
+func (mr *MockPortainerClientMockRecorder) SetEdgeStackUpdaterPhase(edgeStackID, version, edgeStackStatus, phase, errMessage any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetEdgeStackUpdaterPhase", reflect.TypeOf((*MockPortainerClient)(nil).SetEdgeStackUpdaterPhase), edgeStackID, version, edgeStackStatus, phase, errMessage)
+}
+
 // SetLastCommandTimestamp mocks base method.
 func (m *MockPortainerClient) SetLastCommandTimestamp(timestamp time.Time) {
 	m.ctrl.T.Helper()

@@ -450,6 +450,27 @@ func (client *PortainerAsyncClient) executeAsyncRequest(payload AsyncRequest, po
 
 // SetEdgeStackStatus updates the status of an Edge stack on the Portainer server
 func (client *PortainerAsyncClient) SetEdgeStackStatus(edgeStackID, version int, edgeStackStatus portainer.EdgeStackStatusType, rollbackTo *int, err string) error {
+	return client.queueEdgeStackStatus(edgeStackID, portainer.EdgeStackDeploymentStatus{
+		Type:       edgeStackStatus,
+		Error:      err,
+		RollbackTo: rollbackTo,
+		Version:    version,
+	})
+}
+
+// SetEdgeStackUpdaterPhase reports the progress of the updater of an agent update edge stack
+func (client *PortainerAsyncClient) SetEdgeStackUpdaterPhase(edgeStackID, version int, edgeStackStatus portainer.EdgeStackStatusType, phase portainer.UpdaterPhase, errMessage string) error {
+	return client.queueEdgeStackStatus(edgeStackID, portainer.EdgeStackDeploymentStatus{
+		Type:         edgeStackStatus,
+		Error:        errMessage,
+		UpdaterPhase: phase,
+		Version:      version,
+	})
+}
+
+func (client *PortainerAsyncClient) queueEdgeStackStatus(edgeStackID int, newStatus portainer.EdgeStackDeploymentStatus) error {
+	edgeStackStatus, version := newStatus.Type, newStatus.Version
+
 	client.nextSnapshotMutex.Lock()
 	defer client.nextSnapshotMutex.Unlock()
 
@@ -474,13 +495,8 @@ func (client *PortainerAsyncClient) SetEdgeStackStatus(edgeStackID, version int,
 	if edgeStackStatus == portainer.EdgeStackStatusRemoved {
 		status = []portainer.EdgeStackDeploymentStatus{}
 	} else {
-		status = append(status, portainer.EdgeStackDeploymentStatus{
-			Type:       edgeStackStatus,
-			Error:      err,
-			RollbackTo: rollbackTo,
-			Time:       time.Now().Unix(),
-			Version:    version,
-		})
+		newStatus.Time = time.Now().Unix()
+		status = append(status, newStatus)
 	}
 
 	client.nextSnapshot.StackStatusArray[portainer.EdgeStackID(edgeStackID)] = status

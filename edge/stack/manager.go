@@ -11,6 +11,7 @@ import (
 	"github.com/portainer/agent/deployer"
 	"github.com/portainer/agent/edge/client"
 	"github.com/portainer/agent/exec"
+	"github.com/portainer/agent/internals/updates"
 	"github.com/portainer/agent/kubernetes"
 	"github.com/portainer/portainer/api/edge"
 
@@ -44,6 +45,9 @@ type StackManager struct {
 	awsConfig       *agent.AWSConfig
 	mu              sync.Mutex
 	kubeClient      *kubernetes.KubeClient
+	updaterStatus   updates.UpdaterStatusSource
+	// newUpdaterCleaner removes the exited updater containers of an update, set with updaterStatus
+	newUpdaterCleaner func(updateID int) updates.GhostUpdaterCleaner
 }
 
 // NewStackManager returns a pointer to a new instance of StackManager
@@ -68,6 +72,8 @@ func (manager *StackManager) Start() error {
 
 	manager.isEnabled = true
 	manager.stopSignal = make(chan struct{})
+
+	go manager.pollUpdaterStatus(manager.stopSignal)
 
 	go func() {
 		for {
@@ -123,6 +129,8 @@ func (manager *StackManager) SetEngineType(engineTyp engineType) error {
 
 	manager.engineType = engineTyp
 	manager.deployer = deployer
+	manager.updaterStatus = updaterStatusSourceFor(engineTyp)
+	manager.newUpdaterCleaner = updaterCleanerFor(engineTyp)
 
 	return nil
 }

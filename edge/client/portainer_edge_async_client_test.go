@@ -415,3 +415,21 @@ func TestCreateKubernetesSnapshotSkipsPatchWhenCurrentSnapshotMarshalFails(t *te
 	require.Nil(t, payload.Snapshot.KubernetesPatch)
 	require.Nil(t, payload.Snapshot.KubernetesHash)
 }
+
+func TestPortainerAsyncClient_SetEdgeStackUpdaterPhase(t *testing.T) {
+	fips.InitFIPS(false)
+
+	cli := NewPortainerAsyncClient("", nil, nil, "edge-id", "", agent.PlatformDocker, agent.EdgeMetaFields{}, BuildHTTPClient(30, &agent.Options{}))
+
+	require.NoError(t, cli.SetEdgeStackStatus(1, 2, portainer.EdgeStackStatusRunning, nil, ""))
+	require.NoError(t, cli.SetEdgeStackUpdaterPhase(1, 2, portainer.EdgeStackStatusError, portainer.UpdaterPhaseFailed, "pull failed"))
+
+	statuses := cli.nextSnapshot.StackStatusArray[1]
+	require.Len(t, statuses, 2)
+	require.Empty(t, statuses[0].UpdaterPhase)
+	require.Equal(t, portainer.EdgeStackStatusError, statuses[1].Type)
+	require.Equal(t, portainer.UpdaterPhaseFailed, statuses[1].UpdaterPhase)
+	require.Equal(t, "pull failed", statuses[1].Error)
+	require.Equal(t, 2, statuses[1].Version)
+	require.NotZero(t, statuses[1].Time)
+}

@@ -438,6 +438,15 @@ func (manager *StackManager) checkStackStatus(ctx context.Context, stackName str
 	case libstack.StatusError:
 		stack.Status = StatusError
 
+		// The updater's own reason is clearer than the tail of its log
+		if stack.EdgeUpdateID != 0 {
+			if reason := manager.updaterReason(ctx, stack.EdgeUpdateID); reason != "" {
+				statusMessage = reason
+			}
+
+			defer manager.removeExitedUpdater(ctx, stack.EdgeUpdateID)
+		}
+
 		// Remove() already succeeded. This skips StatusError so it does not retry forever
 		if requiredStatus == libstack.StatusRemoved {
 			stack.Status = StatusAwaitingCleanup

@@ -44,12 +44,13 @@ type globalKeyResponse struct {
 }
 
 type setEdgeStackStatusPayload struct {
-	Error      string
-	Status     portainer.EdgeStackStatusType
-	EndpointID portainer.EndpointID
-	RollbackTo *int `json:",omitempty"`
-	Time       int64
-	Version    int
+	Error        string
+	Status       portainer.EdgeStackStatusType
+	UpdaterPhase portainer.UpdaterPhase `json:",omitempty"`
+	EndpointID   portainer.EndpointID
+	RollbackTo   *int `json:",omitempty"`
+	Time         int64
+	Version      int
 }
 
 type logFilePayload struct {
@@ -305,18 +306,38 @@ func (client *PortainerEdgeClient) SetEdgeStackStatus(
 	rollbackTo *int,
 	error string,
 ) error {
-	payload := setEdgeStackStatusPayload{
+	return client.sendEdgeStackStatus(edgeStackID, setEdgeStackStatusPayload{
 		Error:      error,
 		Status:     edgeStackStatus,
 		EndpointID: client.getEndpointIDFn(),
 		RollbackTo: rollbackTo,
 		Time:       time.Now().Unix(),
 		Version:    version,
-	}
+	})
+}
 
+// SetEdgeStackUpdaterPhase reports the progress of the updater of an agent update edge stack
+func (client *PortainerEdgeClient) SetEdgeStackUpdaterPhase(
+	edgeStackID, version int,
+	edgeStackStatus portainer.EdgeStackStatusType,
+	phase portainer.UpdaterPhase,
+	errMessage string,
+) error {
+	return client.sendEdgeStackStatus(edgeStackID, setEdgeStackStatusPayload{
+		Error:        errMessage,
+		Status:       edgeStackStatus,
+		UpdaterPhase: phase,
+		EndpointID:   client.getEndpointIDFn(),
+		Time:         time.Now().Unix(),
+		Version:      version,
+	})
+}
+
+func (client *PortainerEdgeClient) sendEdgeStackStatus(edgeStackID int, payload setEdgeStackStatusPayload) error {
 	log.Debug().
 		Int("edgeStackID", edgeStackID).
-		Str("edgeStackStatus", edgeStackStatus.String()).
+		Str("edgeStackStatus", payload.Status.String()).
+		Str("updaterPhase", string(payload.UpdaterPhase)).
 		Int("time_check", int(payload.Time)).
 		Msg("SetEdgeStackStatus")
 

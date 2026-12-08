@@ -2,17 +2,17 @@ package client
 
 import (
 	"errors"
+	"github.com/portainer/agent"
+	aos "github.com/portainer/agent/os"
+	portainer "github.com/portainer/portainer/api"
+	"github.com/portainer/portainer/pkg/fips"
+	pkgmetrics "github.com/portainer/portainer/pkg/metrics"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"github.com/portainer/agent"
-	aos "github.com/portainer/agent/os"
-	portainer "github.com/portainer/portainer/api"
-	"github.com/portainer/portainer/pkg/fips"
-	pkgmetrics "github.com/portainer/portainer/pkg/metrics"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -331,4 +331,33 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestSetEdgeStackUpdaterPhase(t *testing.T) {
+	t.Parallel()
+	fips.InitFIPS(false)
+
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+
+			return
+		}
+
+		body = string(b)
+	}))
+	defer srv.Close()
+
+	client := &PortainerEdgeClient{
+		getEndpointIDFn: func() portainer.EndpointID { return 1 },
+		httpClient:      BuildHTTPClient(30, &agent.Options{}),
+		serverAddress:   srv.URL,
+	}
+
+	err := client.SetEdgeStackUpdaterPhase(4, 2, portainer.EdgeStackStatusRunning, portainer.UpdaterPhasePulling, "")
+	require.NoError(t, err)
+	require.Contains(t, body, `"UpdaterPhase":"pulling"`)
+	require.Contains(t, body, `"Version":2`)
 }

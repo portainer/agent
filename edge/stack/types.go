@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	portainer "github.com/portainer/portainer/api"
 	"github.com/portainer/portainer/api/edge"
 )
 
@@ -27,6 +28,10 @@ type (
 		FirstAction      time.Time
 		LastAction       time.Time
 		EdgeUpdateFailed bool
+
+		ReportedUpdaterPhase portainer.UpdaterPhase
+		// ReportedUpdaterUpdatedAt is the time of the last updater report sent, so a stale report isn't resent
+		ReportedUpdaterUpdatedAt int64
 	}
 )
 

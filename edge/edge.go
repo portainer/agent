@@ -21,6 +21,7 @@ import (
 	"github.com/portainer/agent/edge/scheduler"
 	"github.com/portainer/agent/edge/stack"
 	"github.com/portainer/agent/exec"
+	"github.com/portainer/agent/internals/updates"
 	agentmetrics "github.com/portainer/agent/http/handler/metrics"
 	"github.com/portainer/agent/kubernetes"
 	portainer "github.com/portainer/portainer/api"
@@ -60,6 +61,18 @@ type (
 
 func (manager *Manager) GetStackManager() *stack.StackManager {
 	return manager.stackManager
+}
+
+// RelayUpdaterStatus forwards the final updater status once the stack manager is running, and reports whether it
+// was delivered
+func (manager *Manager) RelayUpdaterStatus(updateID int, status *updates.UpdaterStatus) bool {
+	if manager.stackManager == nil {
+		log.Debug().Int("update_id", updateID).Msg("no stack manager to relay the updater status")
+
+		return false
+	}
+
+	return manager.stackManager.RelayUpdaterStatus(updateID, status)
 }
 
 // NewManager returns a pointer to a new instance of Manager

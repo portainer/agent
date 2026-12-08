@@ -224,16 +224,6 @@ func main() {
 	}
 	// !Kubernetes
 
-	// Clean the updater
-	if updaterCleaner != nil {
-		go func() {
-			if err := updates.Remove(ctx, updaterCleaner); err != nil {
-				log.Warn().Err(err).Msg("unable to clean the updater")
-			}
-		}()
-	}
-	// !Clean the updater
-
 	// Security
 	signatureService := crypto.NewECDSAService(options.SharedSecret)
 	// FIPS mode turns request signature verification off, so the secret is unused there
@@ -287,6 +277,21 @@ func main() {
 	}
 
 	// !Edge
+
+	// Clean the updater
+	if updaterCleaner != nil {
+		var relay updates.UpdaterStatusRelay
+		if edgeManager != nil {
+			relay = edgeManager
+		}
+
+		go func() {
+			if err := updates.Remove(ctx, updaterCleaner, updates.NewDockerUpdaterStatusSource(), relay); err != nil {
+				log.Warn().Err(err).Msg("unable to clean the updater")
+			}
+		}()
+	}
+	// !Clean the updater
 
 	// API
 

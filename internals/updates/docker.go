@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,11 +17,24 @@ import (
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
+	"github.com/docker/docker/api/types/swarm"
+	"github.com/docker/docker/api/types/system"
 	"github.com/docker/docker/client"
 	"github.com/rs/zerolog/log"
 )
 
+const (
+	updaterLabelFilter = "io.portainer.updater=true"
+	// swarmStackNamespaceLabel is the label Docker sets on the services of a Swarm stack
+	swarmStackNamespaceLabel = "com.docker.stack.namespace"
+	// updateStackNamespace is the Swarm stack name of an agent update, from its update ID
+	updateStackNamespace = "edge_edge-update-schedule-%d"
+)
+
 var atomicUpdateID atomic.Int32
+
+// predefinedNetworks are Docker's own networks, which can't be removed
+var predefinedNetworks = []string{"none", "bridge", "host"}
 
 type DockerUpdaterCleaner struct {
 	updateID int
@@ -43,7 +57,7 @@ func (du *DockerUpdaterCleaner) Clean(ctx context.Context) error {
 
 	containers, err := cli.ContainerList(ctx, container.ListOptions{
 		All:     true,
-		Filters: filters.NewArgs(filters.Arg("label", "io.portainer.updater=true")),
+		Filters: filters.NewArgs(filters.Arg("label", updaterLabelFilter)),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to list containers: %s", err.Error())
@@ -57,7 +71,12 @@ func (du *DockerUpdaterCleaner) Clean(ctx context.Context) error {
 			}
 
 			if c.NetworkSettings != nil {
-				for _, networkSetting := range c.NetworkSettings.Networks {
+				for name, networkSetting := range c.NetworkSettings.Networks {
+					// The updater runs with network_mode: none, and Docker's own networks can't be removed
+					if slices.Contains(predefinedNetworks, name) {
+						continue
+					}
+
 					err = cli.NetworkRemove(ctx, networkSetting.NetworkID)
 					if err != nil {
 						return fmt.Errorf("failed to remove network: %s", err.Error())
@@ -75,15 +94,138 @@ func (du *DockerUpdaterCleaner) Clean(ctx context.Context) error {
 		}
 	}
 
-	if foundRunningContainer {
+	serviceRunning, err := removeSwarmUpdater(ctx, cli, du.updateID)
+	if err != nil {
+		return err
+	}
+
+	if foundRunningContainer || serviceRunning {
 		return errors.New("found running updater container. Retry after 30 seconds")
 	}
 
 	return nil
 }
 
+// swarmClient is the part of the Docker API used to remove the updater service of an agent update on Swarm
+type swarmClient interface {
+	Info(ctx context.Context) (system.Info, error)
+	ServiceList(ctx context.Context, options types.ServiceListOptions) ([]swarm.Service, error)
+	TaskList(ctx context.Context, options types.TaskListOptions) ([]swarm.Task, error)
+	ServiceRemove(ctx context.Context, serviceID string) error
+}
+
+// removeSwarmUpdater removes the services of an agent update's stack on a Swarm manager once its updater has
+// finished: on Swarm the updater is a service, which removing its exited container leaves behind. It reports whether
+// the updater is still running.
+func removeSwarmUpdater(ctx context.Context, cli swarmClient, updateID int) (bool, error) {
+	info, err := cli.Info(ctx)
+	if err != nil {
+		return false, fmt.Errorf("failed to get the Docker info: %w", err)
+	}
+
+	if info.Swarm.LocalNodeState != swarm.LocalNodeStateActive || !info.Swarm.ControlAvailable {
+		return false, nil
+	}
+
+	services, err := cli.ServiceList(ctx, types.ServiceListOptions{
+		Filters: filters.NewArgs(filters.Arg("label", swarmStackNamespaceLabel+"="+fmt.Sprintf(updateStackNamespace, updateID))),
+	})
+	if err != nil {
+		return false, fmt.Errorf("failed to list the updater services: %w", err)
+	}
+
+	running := false
+	for _, service := range services {
+		tasks, err := cli.TaskList(ctx, types.TaskListOptions{Filters: filters.NewArgs(filters.Arg("service", service.ID))})
+		if err != nil {
+			return false, fmt.Errorf("failed to list the updater tasks: %w", err)
+		}
+
+		if slices.ContainsFunc(tasks, func(t swarm.Task) bool { return !isFinished(t.Status.State) }) {
+			running = true
+
+			continue
+		}
+
+		if err := cli.ServiceRemove(ctx, service.ID); err != nil {
+			return false, fmt.Errorf("failed to remove the updater service: %w", err)
+		}
+
+		log.Debug().Str("service_name", service.Spec.Name).Msg("Agent removes the updater service successfully")
+	}
+
+	return running, nil
+}
+
+func isFinished(state swarm.TaskState) bool {
+	switch state {
+	case swarm.TaskStateComplete, swarm.TaskStateFailed, swarm.TaskStateShutdown, swarm.TaskStateRejected, swarm.TaskStateOrphaned, swarm.TaskStateRemove:
+		return true
+	}
+
+	return false
+}
+
 func (du *DockerUpdaterCleaner) UpdateID() int {
 	return du.updateID
+}
+
+// DockerUpdaterStatusSource reads the updater status out of the updater containers
+type DockerUpdaterStatusSource struct{}
+
+func NewDockerUpdaterStatusSource() *DockerUpdaterStatusSource {
+	return &DockerUpdaterStatusSource{}
+}
+
+func (DockerUpdaterStatusSource) Read(ctx context.Context, updateID int) (*UpdaterStatus, error) {
+	cli, err := docker.NewClient()
+	if err != nil {
+		return nil, err
+	}
+	defer logs.CloseAndLogErr(cli)
+
+	containers, err := cli.ContainerList(ctx, container.ListOptions{
+		All:     true,
+		Filters: filters.NewArgs(filters.Arg("label", updaterLabelFilter)),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list updater containers: %w", err)
+	}
+
+	var statuses []*UpdaterStatus
+	for _, c := range containers {
+		status, err := readContainerStatus(ctx, cli, c.ID)
+		if errors.Is(err, ErrUpdaterStatusNotFound) {
+			log.Debug().Str("container_id", c.ID).Msg("updater container has no status file")
+
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		statuses = append(statuses, status)
+	}
+
+	status := latestStatus(statuses, updateID)
+	if status == nil {
+		return nil, ErrUpdaterStatusNotFound
+	}
+
+	return status, nil
+}
+
+func readContainerStatus(ctx context.Context, cli *client.Client, containerID string) (*UpdaterStatus, error) {
+	archive, _, err := cli.CopyFromContainer(ctx, containerID, updaterStatusPath)
+	if client.IsErrNotFound(err) {
+		return nil, ErrUpdaterStatusNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to copy the updater status from container %s: %w", containerID, err)
+	}
+	defer logs.CloseAndLogErr(archive)
+
+	return readStatusArchive(archive)
 }
 
 func UpdateID() int {

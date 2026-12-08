@@ -24,6 +24,8 @@ type PortainerClient interface {
 	GetEnvironmentStatus(flags ...string) (*PollStatusResponse, error)
 	GetEdgeStackConfig(edgeStackID int, version *int) (*edge.StackPayload, error)
 	SetEdgeStackStatus(edgeStackID, version int, edgeStackStatus portainer.EdgeStackStatusType, rollbackTo *int, errMessage string) error
+	// SetEdgeStackUpdaterPhase reports the progress of the updater of an agent update edge stack
+	SetEdgeStackUpdaterPhase(edgeStackID, version int, edgeStackStatus portainer.EdgeStackStatusType, phase portainer.UpdaterPhase, errMessage string) error
 	SetEdgeJobStatus(edgeJobStatus agent.EdgeJobStatus) error
 	GetEdgeConfig(id EdgeConfigID) (*EdgeConfig, error)
 	SetEdgeConfigState(id EdgeConfigID, state EdgeConfigStateType) error
