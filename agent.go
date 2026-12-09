@@ -230,7 +230,7 @@ type (
 
 const (
 	// Version represents the version of the agent.
-	Version = "2.45.4"
+	Version = "2.45.5"
 	// DefaultUnpackerImage is the default name of unpacker image
 	DefaultUnpackerImage = "portainer/compose-unpacker:" + Version
 )
