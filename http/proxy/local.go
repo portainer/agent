@@ -1,10 +1,10 @@
 package proxy
 
 import (
-	"io"
 	"net/http"
 
 	httperror "github.com/portainer/portainer/pkg/libhttp/error"
+	"github.com/portainer/portainer/pkg/libhttp/response"
 
 	"github.com/rs/zerolog/log"
 )
@@ -53,7 +53,7 @@ func (proxy *LocalProxy) ServeHTTP(rw http.ResponseWriter, request *http.Request
 
 	// TODO: resource duplication error: it seems that the body size is different here
 	// from the size retrieve in cluster.go
-	if _, err := io.Copy(rw, res.Body); err != nil {
+	if err := response.CopyBody(rw, res); err != nil {
 		log.Warn().Err(err).Msg("Error copying response body from proxied request")
 	}
 }
