@@ -16,27 +16,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newTestHandler stubs resolveVolumePathFunc for the duration of the test and
+// newTestHandler stubs resolveVolumeDirFunc for the duration of the test and
 // restores the original via t.Cleanup.
 //
 // Stub behaviour:
 //   - volumeID "unmounted" -> ErrSystemVolumePathNotMounted
 //   - volumeID "invalid"   -> a generic error (triggers 400)
-//   - any other volumeID   -> resolvedPath, nil
-func newTestHandler(t *testing.T, resolvedPath string) *Handler {
+//   - any other volumeID   -> volumeDir, nil
+func newTestHandler(t *testing.T, volumeDir string) *Handler {
 	t.Helper()
-	orig := resolveVolumePathFunc
-	resolveVolumePathFunc = func(volumeID, _ string) (string, error) {
+	orig := resolveVolumeDirFunc
+	resolveVolumeDirFunc = func(volumeID string) (string, error) {
 		switch volumeID {
 		case "unmounted":
 			return "", filesystem.ErrSystemVolumePathNotMounted
 		case "invalid":
 			return "", errInvalidVolume
 		default:
-			return resolvedPath, nil
+			return volumeDir, nil
 		}
 	}
-	t.Cleanup(func() { resolveVolumePathFunc = orig })
+	t.Cleanup(func() { resolveVolumeDirFunc = orig })
 	return &Handler{Router: mux.NewRouter()}
 }
 
@@ -77,7 +77,7 @@ func TestBrowseList_WithVolumeID_ListsResolvedPath(t *testing.T) {
 	require.NoError(t, os.WriteFile(cefilesystem.JoinPaths(dir, "file.txt"), []byte("y"), 0o600))
 
 	h := newTestHandler(t, dir)
-	req := httptest.NewRequest(http.MethodGet, "/browse/ls?volumeID=my_vol&path=file.txt", nil)
+	req := httptest.NewRequest(http.MethodGet, "/browse/ls?volumeID=my_vol&path=/", nil)
 	rr := serve(h.browseList, req)
 
 	require.Equal(t, http.StatusOK, rr.Code)
@@ -106,7 +106,7 @@ func TestBrowseListV1_ListsResolvedPath(t *testing.T) {
 	require.NoError(t, os.WriteFile(cefilesystem.JoinPaths(dir, "v1.txt"), []byte("v"), 0o600))
 
 	h := newTestHandler(t, dir)
-	rr := serveV1Route("/v1/browse/{id}/ls", "/v1/browse/my_vol/ls?path=v1.txt", http.MethodGet, nil, h.browseListV1)
+	rr := serveV1Route("/v1/browse/{id}/ls", "/v1/browse/my_vol/ls?path=/", http.MethodGet, nil, h.browseListV1)
 
 	require.Equal(t, http.StatusOK, rr.Code)
 }
@@ -138,7 +138,7 @@ func TestBrowseGet_WithVolumeID_ServesResolvedFile(t *testing.T) {
 	f := cefilesystem.JoinPaths(dir, "vol.txt")
 	require.NoError(t, os.WriteFile(f, []byte("voldata"), 0o600))
 
-	h := newTestHandler(t, f)
+	h := newTestHandler(t, dir)
 	req := httptest.NewRequest(http.MethodGet, "/browse/get?volumeID=my_vol&path=vol.txt", nil)
 	rr := serve(h.browseGet, req)
 
@@ -161,7 +161,7 @@ func TestBrowseGetV1_ServesResolvedFile(t *testing.T) {
 	f := cefilesystem.JoinPaths(dir, "v1data.txt")
 	require.NoError(t, os.WriteFile(f, []byte("v1content"), 0o600))
 
-	h := newTestHandler(t, f)
+	h := newTestHandler(t, dir)
 	rr := serveV1Route("/v1/browse/{id}/get", "/v1/browse/my_vol/get?path=v1data.txt", http.MethodGet, nil, h.browseGetV1)
 
 	require.Equal(t, http.StatusOK, rr.Code)
@@ -196,7 +196,7 @@ func TestBrowseDelete_WithVolumeID_DeletesResolvedFile(t *testing.T) {
 	f := cefilesystem.JoinPaths(dir, "del2.txt")
 	require.NoError(t, os.WriteFile(f, []byte("x"), 0o600))
 
-	h := newTestHandler(t, f)
+	h := newTestHandler(t, dir)
 	req := httptest.NewRequest(http.MethodDelete, "/browse/delete?volumeID=my_vol&path=del2.txt", nil)
 	rr := serve(h.browseDelete, req)
 
@@ -220,7 +220,7 @@ func TestBrowseDeleteV1_DeletesResolvedFile(t *testing.T) {
 	f := cefilesystem.JoinPaths(dir, "v1del.txt")
 	require.NoError(t, os.WriteFile(f, []byte("x"), 0o600))
 
-	h := newTestHandler(t, f)
+	h := newTestHandler(t, dir)
 	rr := serveV1Route("/v1/browse/{id}/delete", "/v1/browse/my_vol/delete?path=v1del.txt", http.MethodDelete, nil, h.browseDeleteV1)
 
 	require.Equal(t, http.StatusNoContent, rr.Code)
@@ -280,18 +280,7 @@ func TestBrowseRenameV1_RenamesFile(t *testing.T) {
 	dst := cefilesystem.JoinPaths(dir, "v1new.txt")
 	require.NoError(t, os.WriteFile(src, []byte("x"), 0o600))
 
-	// Two successive calls: first for CurrentFilePath, then for NewFilePath.
-	call := 0
-	paths := []string{src, dst}
-	orig := resolveVolumePathFunc
-	resolveVolumePathFunc = func(_, _ string) (string, error) {
-		p := paths[call%2]
-		call++
-		return p, nil
-	}
-	t.Cleanup(func() { resolveVolumePathFunc = orig })
-
-	h := &Handler{Router: mux.NewRouter()}
+	h := newTestHandler(t, dir)
 
 	body, _ := json.Marshal(map[string]string{
 		"CurrentFilePath": "v1old.txt",
@@ -326,7 +315,7 @@ func TestBrowsePutV1_WritesFile(t *testing.T) {
 	dir := t.TempDir()
 	h := newTestHandler(t, dir)
 
-	body, ct := multipartForm(t, "somepath", "upload.txt", []byte("hello"))
+	body, ct := multipartForm(t, "/", "upload.txt", []byte("hello"))
 	rr := serveV1Route("/v1/browse/{id}/put", "/v1/browse/my_vol/put", http.MethodPost,
 		body, h.browsePutV1, withContentType(ct))
 

@@ -1,10 +1,10 @@
 package browse
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/portainer/agent/constants"
-	"github.com/portainer/agent/filesystem"
 	apifilesystem "github.com/portainer/portainer/api/filesystem"
 	"github.com/stretchr/testify/require"
 )
@@ -18,7 +18,7 @@ func stubGetVolumeMountpoint(t *testing.T, mountpoint string, err error) {
 	t.Cleanup(func() { getVolumeMountpointFunc = orig })
 }
 
-func TestResolveVolumePath_RootlessDocker_FallsBackToDefaultPath(t *testing.T) {
+func TestResolveVolumeDir_RootlessDocker_FallsBackToDefaultPath(t *testing.T) {
 	// Reproduces C9S-237: Docker reports a Mountpoint rooted at a non-default
 	// data root (e.g. rootless Docker's per-user data dir), which is never
 	// reachable inside the agent container, and no /host bind mount exists
@@ -27,34 +27,33 @@ func TestResolveVolumePath_RootlessDocker_FallsBackToDefaultPath(t *testing.T) {
 	// must fall back to it instead of failing with "Volume path not mounted".
 	stubGetVolumeMountpoint(t, "/home/docker/.local/share/docker/volumes/test_volume/_data", nil)
 
-	got, err := resolveVolumePath("test_volume", "file.txt")
+	got, err := resolveVolumeDir("test_volume")
 	require.NoError(t, err)
-	require.Equal(t, apifilesystem.JoinPaths(constants.SystemVolumePath, "test_volume", "_data", "file.txt"), got)
+	require.Equal(t, apifilesystem.JoinPaths(constants.SystemVolumePath, "test_volume", "_data"), got)
 }
 
-func TestResolveVolumePath_MountpointLookupFails_FallsBackToDefaultPath(t *testing.T) {
+func TestResolveVolumeDir_MountpointLookupFails_FallsBackToDefaultPath(t *testing.T) {
 	stubGetVolumeMountpoint(t, "", assertAnError)
 
-	got, err := resolveVolumePath("test_volume", "file.txt")
+	got, err := resolveVolumeDir("test_volume")
 	require.NoError(t, err)
-	require.Equal(t, apifilesystem.JoinPaths(constants.SystemVolumePath, "test_volume", "_data", "file.txt"), got)
+	require.Equal(t, apifilesystem.JoinPaths(constants.SystemVolumePath, "test_volume", "_data"), got)
 }
 
-func TestResolveVolumePath_MountpointResolves_UsesResolvedPath(t *testing.T) {
+func TestResolveVolumeDir_MountpointResolves_UsesResolvedPath(t *testing.T) {
 	dir := t.TempDir()
 	stubGetVolumeMountpoint(t, dir, nil)
 
-	got, err := resolveVolumePath("test_volume", "file.txt")
+	got, err := resolveVolumeDir("test_volume")
 	require.NoError(t, err)
-	require.Equal(t, apifilesystem.JoinPaths(dir, "file.txt"), got)
+	require.Equal(t, dir, got)
 }
 
 var assertAnError = &browseError{"docker inspect failed"}
 
-func TestResolveVolumePath_PathTraversal_ReturnsError(t *testing.T) {
-	stubGetVolumeMountpoint(t, "/some/mountpoint", nil)
+func TestBrowseListV1_PathTraversal_Returns400(t *testing.T) {
+	h := newTestHandler(t, t.TempDir())
+	rr := serveV1Route("/v1/browse/{id}/ls", "/v1/browse/my_vol/ls?path=../etc", http.MethodGet, nil, h.browseListV1)
 
-	_, err := resolveVolumePath("test_volume", "../etc/passwd")
-	require.Error(t, err)
-	require.NotErrorIs(t, err, filesystem.ErrSystemVolumePathNotMounted)
+	require.Equal(t, http.StatusBadRequest, rr.Code)
 }

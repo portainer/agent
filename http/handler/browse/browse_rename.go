@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/portainer/agent/filesystem"
+	"github.com/portainer/portainer/api/logs"
 	httperror "github.com/portainer/portainer/pkg/libhttp/error"
 	"github.com/portainer/portainer/pkg/libhttp/request"
 	"github.com/portainer/portainer/pkg/libhttp/response"
@@ -35,17 +36,7 @@ func (handler *Handler) browseRename(rw http.ResponseWriter, r *http.Request) *h
 	}
 
 	if volumeID != "" {
-		payload.CurrentFilePath, err = resolveVolumePathFunc(volumeID, payload.CurrentFilePath)
-		if err != nil {
-			if errors.Is(err, filesystem.ErrSystemVolumePathNotMounted) {
-				return httperror.InternalServerError("Volume path not mounted", err)
-			}
-			return httperror.BadRequest("Invalid volume", err)
-		}
-		payload.NewFilePath, err = resolveVolumePathFunc(volumeID, payload.NewFilePath)
-		if err != nil {
-			return httperror.BadRequest("Invalid volume", err)
-		}
+		return renameVolumeFile(rw, volumeID, payload)
 	}
 
 	err = filesystem.RenameFile(payload.CurrentFilePath, payload.NewFilePath)
@@ -69,20 +60,22 @@ func (handler *Handler) browseRenameV1(rw http.ResponseWriter, r *http.Request) 
 		return httperror.BadRequest("Invalid request payload", err)
 	}
 
-	payload.CurrentFilePath, err = resolveVolumePathFunc(volumeID, payload.CurrentFilePath)
-	if err != nil {
-		if errors.Is(err, filesystem.ErrSystemVolumePathNotMounted) {
-			return httperror.InternalServerError("Volume path not mounted", err)
-		}
-		return httperror.BadRequest("Invalid volume", err)
+	return renameVolumeFile(rw, volumeID, payload)
+}
+
+func renameVolumeFile(rw http.ResponseWriter, volumeID string, payload browseRenamePayload) *httperror.HandlerError {
+	root, currentName, herr := openVolume(volumeID, payload.CurrentFilePath)
+	if herr != nil {
+		return herr
 	}
-	payload.NewFilePath, err = resolveVolumePathFunc(volumeID, payload.NewFilePath)
+	defer logs.CloseAndLogErr(root)
+
+	newName, err := filesystem.VolumeRelativePath(payload.NewFilePath)
 	if err != nil {
-		return httperror.BadRequest("Invalid volume", err)
+		return httperror.BadRequest("Invalid path", err)
 	}
 
-	err = filesystem.RenameFile(payload.CurrentFilePath, payload.NewFilePath)
-	if err != nil {
+	if err := root.Rename(currentName, newName); err != nil {
 		return httperror.InternalServerError("Unable to rename file", err)
 	}
 

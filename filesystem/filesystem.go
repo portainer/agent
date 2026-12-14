@@ -3,10 +3,10 @@ package filesystem
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"mime/multipart"
 	"os"
 	"path"
-	"slices"
 	"strings"
 	"time"
 
@@ -57,18 +57,30 @@ func OpenFile(filePath string) (*FileDetails, error) {
 		return nil, err
 	}
 
+	return newFileDetails(file, filePath)
+}
+
+// OpenFileInRoot is OpenFile for a name relative to root.
+func OpenFileInRoot(root *os.Root, name string) (*FileDetails, error) {
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+
+	return newFileDetails(file, name)
+}
+
+func newFileDetails(file *os.File, name string) (*FileDetails, error) {
 	fileInfo, err := file.Stat()
 	if err != nil {
 		return nil, err
 	}
 
-	fileDetails := &FileDetails{
+	return &FileDetails{
 		File:     file,
 		ModTime:  fileInfo.ModTime(),
-		BasePath: path.Base(filePath),
-	}
-
-	return fileDetails, nil
+		BasePath: path.Base(name),
+	}, nil
 }
 
 // RemoveFile will remove a file
@@ -76,14 +88,28 @@ func RemoveFile(filePath string) error {
 	return os.Remove(filePath)
 }
 
-// ListFilesInsideDirectory returns a slice of FileInfo for each file in the specified directory inside a volume
+// ListFilesInsideDirectory returns a slice of FileInfo for each file in the specified directory
 func ListFilesInsideDirectory(directoryPath string) ([]FileInfo, error) {
 	files, err := os.ReadDir(directoryPath)
 	if err != nil {
 		return nil, err
 	}
 
-	fileList := make([]FileInfo, 0)
+	return toFileInfos(files)
+}
+
+// ListFilesInRootDirectory is ListFilesInsideDirectory for a name relative to root.
+func ListFilesInRootDirectory(root *os.Root, name string) ([]FileInfo, error) {
+	files, err := fs.ReadDir(root.FS(), name)
+	if err != nil {
+		return nil, err
+	}
+
+	return toFileInfos(files)
+}
+
+func toFileInfos(files []os.DirEntry) ([]FileInfo, error) {
+	fileList := make([]FileInfo, 0, len(files))
 
 	for _, f := range files {
 		fi, err := f.Info()
@@ -121,25 +147,50 @@ func WriteFile(folder, filename string, file []byte, mode uint32) error {
 	return os.WriteFile(filePath, file, os.FileMode(mode))
 }
 
-// WriteFile takes a path, filename, a file and the mode that should be associated
-// to the file and writes it to disk
+// WriteFileInRoot is WriteFile for a folder relative to root.
+func WriteFileInRoot(root *os.Root, folder, filename string, file []byte, mode uint32) error {
+	if err := root.MkdirAll(folder, 0755); err != nil {
+		return err
+	}
+
+	return root.WriteFile(filesystem.JoinPaths(folder, filename), file, os.FileMode(mode))
+}
+
+// WriteBigFile takes a path, filename and a multipart file, and streams the file to disk
 func WriteBigFile(folder, filename string, srcfile multipart.File, mode uint32) error {
 	if err := os.MkdirAll(folder, 0755); err != nil {
 		return err
 	}
 
-	filePath := filesystem.JoinPaths(folder, filename)
-
-	dstfile, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY, os.ModePerm)
+	dstfile, err := os.OpenFile(filesystem.JoinPaths(folder, filename), os.O_CREATE|os.O_WRONLY, os.ModePerm)
 	if err != nil {
 		return err
 	}
+
+	return copyInChunks(dstfile, srcfile)
+}
+
+// WriteBigFileInRoot is WriteBigFile for a folder relative to root.
+func WriteBigFileInRoot(root *os.Root, folder, filename string, srcfile multipart.File) error {
+	if err := root.MkdirAll(folder, 0755); err != nil {
+		return err
+	}
+
+	dstfile, err := root.OpenFile(filesystem.JoinPaths(folder, filename), os.O_CREATE|os.O_WRONLY, os.ModePerm)
+	if err != nil {
+		return err
+	}
+
+	return copyInChunks(dstfile, srcfile)
+}
+
+func copyInChunks(dstfile *os.File, srcfile multipart.File) error {
 	defer logs.CloseAndLogErr(dstfile)
 
 	const chunkSize int64 = 32 << 20 // 32 MB
 	buf := make([]byte, chunkSize)
 
-	_, err = io.CopyBuffer(dstfile, srcfile, buf)
+	_, err := io.CopyBuffer(dstfile, srcfile, buf)
 
 	return err
 }
@@ -149,17 +200,26 @@ func WriteBigFile(folder, filename string, srcfile multipart.File, mode uint32) 
 // the agent needs to be reinstalled with the correct -v mapping.
 var ErrSystemVolumePathNotMounted = errors.New("volume path not mounted")
 
-// BuildPathToFileInsideVolume will take a volumeID and path, and build a full path on the host
-func BuildPathToFileInsideVolume(volumeID, filePath string) (string, error) {
-	if !isValidPath(filePath) {
-		return "", errors.New("Invalid path. Ensure that the path do not contain '..' elements")
+var errInvalidPath = errors.New("invalid path. Ensure that the path does not contain '..' elements that leave the volume")
+
+// VolumeRelativePath turns a browse path such as "/dir/file" into a name
+// relative to the volume root, rejecting paths that leave it.
+func VolumeRelativePath(browsePath string) (string, error) {
+	name := path.Clean(strings.TrimLeft(browsePath, "/"))
+	if !fs.ValidPath(name) {
+		return "", errInvalidPath
 	}
 
-	return filesystem.JoinPaths(constants.SystemVolumePath, volumeID, "_data", filePath), nil
+	return name, nil
 }
 
-// BuildPathToFileInsideVolumeFromMountpoint builds the host-accessible path to a
-// file inside a volume using the volume's Mountpoint reported by the Docker daemon.
+// DefaultVolumeDir returns the host path of a volume's data directory under the default Docker data root.
+func DefaultVolumeDir(volumeID string) string {
+	return filesystem.JoinPaths(constants.SystemVolumePath, volumeID, "_data")
+}
+
+// VolumeDirFromMountpoint returns the host-accessible path of a volume's data
+// directory from the Mountpoint reported by the Docker daemon.
 //
 // It tries two locations in order:
 //  1. <mountpoint> directly — when the volumes directory is bind-mounted at the
@@ -168,23 +228,19 @@ func BuildPathToFileInsideVolume(volumeID, filePath string) (string, error) {
 //     (e.g. -v /:/host), needed for non-standard Docker data roots
 //
 // Returns ErrSystemVolumePathNotMounted if neither path exists.
-func BuildPathToFileInsideVolumeFromMountpoint(mountpoint, filePath string) (string, error) {
-	return buildPathToFileInsideVolumeFromMountpoint(mountpoint, filePath, "/host")
+func VolumeDirFromMountpoint(mountpoint string) (string, error) {
+	return volumeDirFromMountpoint(mountpoint, "/host")
 }
 
-// buildPathToFileInsideVolumeFromMountpoint is the testable core of BuildPathToFileInsideVolumeFromMountpoint.
+// volumeDirFromMountpoint is the testable core of VolumeDirFromMountpoint.
 // hostPrefix is injected so tests can substitute a temp directory for "/host" without needing real host mounts.
-func buildPathToFileInsideVolumeFromMountpoint(mountpoint, filePath, hostPrefix string) (string, error) {
-	if !isValidPath(filePath) {
-		return "", errors.New("Invalid path. Ensure that the path do not contain '..' elements")
-	}
-
+func volumeDirFromMountpoint(mountpoint, hostPrefix string) (string, error) {
 	exists, err := FileExists(mountpoint)
 	if err != nil {
 		return "", err
 	}
 	if exists {
-		return filesystem.JoinPaths(mountpoint, filePath), nil
+		return mountpoint, nil
 	}
 
 	hostMountpoint := filesystem.JoinPaths(hostPrefix, mountpoint)
@@ -194,22 +250,8 @@ func buildPathToFileInsideVolumeFromMountpoint(mountpoint, filePath, hostPrefix 
 		return "", err
 	}
 	if exists {
-		return filesystem.JoinPaths(hostMountpoint, filePath), nil
+		return hostMountpoint, nil
 	}
 
 	return "", ErrSystemVolumePathNotMounted
 }
-
-func isValidPath(path string) bool {
-	return !containsDotDot(path)
-}
-
-func containsDotDot(v string) bool {
-	if !strings.Contains(v, "..") {
-		return false
-	}
-
-	return slices.Contains(strings.FieldsFunc(v, isSlashRune), "..")
-}
-
-func isSlashRune(r rune) bool { return r == '/' || r == '\\' }

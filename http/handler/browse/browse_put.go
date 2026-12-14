@@ -36,10 +36,7 @@ func (payload *browsePutPayload) Validate(r *http.Request) error {
 
 // POST request on /browse/put?volumeID=:id
 func (handler *Handler) browsePut(rw http.ResponseWriter, r *http.Request) *httperror.HandlerError {
-	var payload browsePutPayload
-
-	values := r.URL.Query()
-	volumeID := values.Get("volumeID")
+	volumeID := r.URL.Query().Get("volumeID")
 
 	file, fileheader, err := r.FormFile("file")
 	if err != nil {
@@ -47,29 +44,27 @@ func (handler *Handler) browsePut(rw http.ResponseWriter, r *http.Request) *http
 	}
 	defer logs.CloseAndLogErr(file)
 
-	if vs := r.Form["Path"]; len(vs) > 0 {
-		payload.Path = vs[0]
-	} else {
+	paths := r.Form["Path"]
+	if len(paths) == 0 {
 		return httperror.BadRequest("Invalid request payload", errors.New("invalid file path"))
 	}
+	dir := paths[0]
 
-	if volumeID != "" {
-		payload.Path, err = resolveVolumePathFunc(volumeID, payload.Path)
-		if err != nil {
-			if errors.Is(err, filesystem.ErrSystemVolumePathNotMounted) {
-				return httperror.InternalServerError("Volume path not mounted", err)
-			}
-			return httperror.BadRequest("Invalid volume", err)
+	if volumeID == "" {
+		if err := filesystem.WriteBigFile(dir, fileheader.Filename, file, 0755); err != nil {
+			return httperror.InternalServerError("Error saving file to disk", err)
 		}
 
-		_, err = filesystem.BuildPathToFileInsideVolume(volumeID, payload.Filename)
-		if err != nil {
-			return httperror.BadRequest("Invalid filename", err)
-		}
+		return response.Empty(rw)
 	}
 
-	err = filesystem.WriteBigFile(payload.Path, fileheader.Filename, file, 0755)
-	if err != nil {
+	root, name, herr := openVolume(volumeID, dir)
+	if herr != nil {
+		return herr
+	}
+	defer logs.CloseAndLogErr(root)
+
+	if err := filesystem.WriteBigFileInRoot(root, name, fileheader.Filename, file); err != nil {
 		return httperror.InternalServerError("Error saving file to disk", err)
 	}
 
@@ -88,16 +83,14 @@ func (handler *Handler) browsePutV1(rw http.ResponseWriter, r *http.Request) *ht
 	if err != nil {
 		return httperror.BadRequest("Invalid request payload", err)
 	}
-	payload.Path, err = resolveVolumePathFunc(volumeID, payload.Path)
-	if err != nil {
-		if errors.Is(err, filesystem.ErrSystemVolumePathNotMounted) {
-			return httperror.InternalServerError("Volume path not mounted", err)
-		}
-		return httperror.BadRequest("Invalid volume", err)
-	}
 
-	err = filesystem.WriteFile(payload.Path, payload.Filename, payload.File, 0755)
-	if err != nil {
+	root, dir, herr := openVolume(volumeID, payload.Path)
+	if herr != nil {
+		return herr
+	}
+	defer logs.CloseAndLogErr(root)
+
+	if err := filesystem.WriteFileInRoot(root, dir, payload.Filename, payload.File, 0755); err != nil {
 		return httperror.InternalServerError("Error saving file to disk", err)
 	}
 

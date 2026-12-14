@@ -3,9 +3,11 @@ package browse
 import (
 	"errors"
 	"net/http"
+	"os"
 
 	"github.com/portainer/agent/docker"
 	"github.com/portainer/agent/filesystem"
+	"github.com/portainer/portainer/api/logs"
 	httperror "github.com/portainer/portainer/pkg/libhttp/error"
 	"github.com/portainer/portainer/pkg/libhttp/request"
 	"github.com/portainer/portainer/pkg/libhttp/response"
@@ -19,20 +21,11 @@ func (handler *Handler) browseList(rw http.ResponseWriter, r *http.Request) *htt
 		return httperror.BadRequest("Invalid query parameter: path", err)
 	}
 
-	var browsePath string
 	if volumeID != "" {
-		browsePath, err = resolveVolumePathFunc(volumeID, filePath)
-		if err != nil {
-			if errors.Is(err, filesystem.ErrSystemVolumePathNotMounted) {
-				return httperror.InternalServerError("Volume path not mounted", err)
-			}
-			return httperror.BadRequest("Invalid volume", err)
-		}
-	} else {
-		browsePath = filePath
+		return listVolumeDirectory(rw, volumeID, filePath)
 	}
 
-	files, err := filesystem.ListFilesInsideDirectory(browsePath)
+	files, err := filesystem.ListFilesInsideDirectory(filePath)
 	if err != nil {
 		return httperror.InternalServerError("Unable to list files inside specified directory", err)
 	}
@@ -52,15 +45,17 @@ func (handler *Handler) browseListV1(rw http.ResponseWriter, r *http.Request) *h
 		return httperror.BadRequest("Invalid query parameter: path", err)
 	}
 
-	browsePath, err := resolveVolumePathFunc(volumeID, filePath)
-	if err != nil {
-		if errors.Is(err, filesystem.ErrSystemVolumePathNotMounted) {
-			return httperror.InternalServerError("Volume path not mounted", err)
-		}
-		return httperror.BadRequest("Invalid path", err)
-	}
+	return listVolumeDirectory(rw, volumeID, filePath)
+}
 
-	files, err := filesystem.ListFilesInsideDirectory(browsePath)
+func listVolumeDirectory(rw http.ResponseWriter, volumeID, browsePath string) *httperror.HandlerError {
+	root, name, herr := openVolume(volumeID, browsePath)
+	if herr != nil {
+		return herr
+	}
+	defer logs.CloseAndLogErr(root)
+
+	files, err := filesystem.ListFilesInRootDirectory(root, name)
 	if err != nil {
 		return httperror.InternalServerError("Unable to list files inside specified directory", err)
 	}
@@ -72,18 +67,42 @@ func (handler *Handler) browseListV1(rw http.ResponseWriter, r *http.Request) *h
 // the Docker volume mountpoint lookup without a live Docker daemon.
 var getVolumeMountpointFunc = docker.GetVolumeMountpoint
 
-// resolveVolumePath returns the host-accessible path to a file inside a volume,
+// resolveVolumeDir returns the host-accessible path of a volume's data directory,
 // falling back to the legacy default path if the Docker-reported mountpoint isn't reachable.
-func resolveVolumePath(volumeID, filePath string) (string, error) {
+func resolveVolumeDir(volumeID string) (string, error) {
 	mountpoint, err := getVolumeMountpointFunc(volumeID)
 	if err != nil || mountpoint == "" {
-		return filesystem.BuildPathToFileInsideVolume(volumeID, filePath)
+		return filesystem.DefaultVolumeDir(volumeID), nil
 	}
 
-	resolved, err := filesystem.BuildPathToFileInsideVolumeFromMountpoint(mountpoint, filePath)
+	dir, err := filesystem.VolumeDirFromMountpoint(mountpoint)
 	if errors.Is(err, filesystem.ErrSystemVolumePathNotMounted) {
-		return filesystem.BuildPathToFileInsideVolume(volumeID, filePath)
+		return filesystem.DefaultVolumeDir(volumeID), nil
 	}
 
-	return resolved, err
+	return dir, err
+}
+
+// openVolume opens the volume directory as a root that confines every
+// operation to it, and returns browsePath relative to that root.
+func openVolume(volumeID, browsePath string) (*os.Root, string, *httperror.HandlerError) {
+	name, err := filesystem.VolumeRelativePath(browsePath)
+	if err != nil {
+		return nil, "", httperror.BadRequest("Invalid path", err)
+	}
+
+	dir, err := resolveVolumeDirFunc(volumeID)
+	if err != nil {
+		if errors.Is(err, filesystem.ErrSystemVolumePathNotMounted) {
+			return nil, "", httperror.InternalServerError("Volume path not mounted", err)
+		}
+		return nil, "", httperror.BadRequest("Invalid volume", err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, "", httperror.InternalServerError("Unable to open volume", err)
+	}
+
+	return root, name, nil
 }

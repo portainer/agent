@@ -9,66 +9,47 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestBuildPathToFileInsideVolume(t *testing.T) {
+func TestDefaultVolumeDir(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, "/var/lib/docker/volumes/my_volume/_data", DefaultVolumeDir("my_volume"))
+}
+
+func TestVolumeRelativePath(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
-		name         string
-		volumeID     string
-		filePath     string
-		expectedPath string
-		expectErr    bool
+		browsePath string
+		expected   string
+		expectErr  bool
 	}{
-		{
-			name:         "simple file at root",
-			volumeID:     "my_volume",
-			filePath:     "file.txt",
-			expectedPath: "/var/lib/docker/volumes/my_volume/_data/file.txt",
-		},
-		{
-			name:         "empty file path",
-			volumeID:     "my_volume",
-			filePath:     "",
-			expectedPath: "/var/lib/docker/volumes/my_volume/_data",
-		},
-		{
-			name:         "nested file path",
-			volumeID:     "my_volume",
-			filePath:     "subdir/nested/file.txt",
-			expectedPath: "/var/lib/docker/volumes/my_volume/_data/subdir/nested/file.txt",
-		},
-		{
-			name:      "path traversal with ..",
-			volumeID:  "my_volume",
-			filePath:  "../etc/passwd",
-			expectErr: true,
-		},
-		{
-			name:      "path traversal embedded in segments",
-			volumeID:  "my_volume",
-			filePath:  "subdir/../../etc/passwd",
-			expectErr: true,
-		},
+		{browsePath: "/", expected: "."},
+		{browsePath: "", expected: "."},
+		{browsePath: "/a/b", expected: "a/b"},
+		{browsePath: "a", expected: "a"},
+		{browsePath: "/a/../b", expected: "b"},
+		{browsePath: "../x", expectErr: true},
+		{browsePath: "/a/../../x", expectErr: true},
 	}
 
 	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.browsePath, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := BuildPathToFileInsideVolume(tc.volumeID, tc.filePath)
+			got, err := VolumeRelativePath(tc.browsePath)
 
 			if tc.expectErr {
-				require.Error(t, err)
+				require.ErrorIs(t, err, errInvalidPath)
 				return
 			}
 
 			require.NoError(t, err)
-			require.Equal(t, tc.expectedPath, got)
+			require.Equal(t, tc.expected, got)
 		})
 	}
 }
 
-func TestBuildPathToFileInsideVolumeFromMountpoint(t *testing.T) {
+func TestVolumeDirFromMountpoint(t *testing.T) {
 	t.Parallel()
 
 	t.Run("direct mountpoint exists (-v /var/lib/docker/volumes:/var/lib/docker/volumes)", func(t *testing.T) {
@@ -80,19 +61,7 @@ func TestBuildPathToFileInsideVolumeFromMountpoint(t *testing.T) {
 		mountpoint := filesystem.JoinPaths(root, constants.SystemVolumePath, "test_volume", "_data")
 		require.NoError(t, os.MkdirAll(mountpoint, 0o755))
 
-		got, err := BuildPathToFileInsideVolumeFromMountpoint(mountpoint, "myfile.txt")
-		require.NoError(t, err)
-		require.Equal(t, filesystem.JoinPaths(mountpoint, "myfile.txt"), got)
-	})
-
-	t.Run("direct mountpoint exists, empty filePath", func(t *testing.T) {
-		t.Parallel()
-
-		root := t.TempDir()
-		mountpoint := filesystem.JoinPaths(root, constants.SystemVolumePath, "test_volume", "_data")
-		require.NoError(t, os.MkdirAll(mountpoint, 0o755))
-
-		got, err := BuildPathToFileInsideVolumeFromMountpoint(mountpoint, "")
+		got, err := VolumeDirFromMountpoint(mountpoint)
 		require.NoError(t, err)
 		require.Equal(t, mountpoint, got)
 	})
@@ -100,16 +69,8 @@ func TestBuildPathToFileInsideVolumeFromMountpoint(t *testing.T) {
 	t.Run("neither direct nor /host mountpoint exists — returns ErrSystemVolumePathNotMounted", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := BuildPathToFileInsideVolumeFromMountpoint("/nonexistent/mountpoint/that/cannot/exist", "file.txt")
+		_, err := VolumeDirFromMountpoint("/nonexistent/mountpoint/that/cannot/exist")
 		require.ErrorIs(t, err, ErrSystemVolumePathNotMounted)
-	})
-
-	t.Run("path traversal in filePath — returns error", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := BuildPathToFileInsideVolumeFromMountpoint("/some/mountpoint", "../etc/passwd")
-		require.Error(t, err)
-		require.NotErrorIs(t, err, ErrSystemVolumePathNotMounted)
 	})
 
 	t.Run("FileExists error on direct mountpoint — error propagated", func(t *testing.T) {
@@ -120,7 +81,7 @@ func TestBuildPathToFileInsideVolumeFromMountpoint(t *testing.T) {
 		file := filesystem.JoinPaths(dir, "notadir")
 		require.NoError(t, os.WriteFile(file, []byte{}, 0o600))
 
-		_, err := buildPathToFileInsideVolumeFromMountpoint(filesystem.JoinPaths(file, "child"), "file.txt", dir)
+		_, err := volumeDirFromMountpoint(filesystem.JoinPaths(file, "child"), dir)
 		require.Error(t, err)
 		require.NotErrorIs(t, err, ErrSystemVolumePathNotMounted)
 	})
@@ -136,7 +97,7 @@ func TestBuildPathToFileInsideVolumeFromMountpoint(t *testing.T) {
 
 		// hostPrefix = file (a regular file), so filesystem.JoinPaths(file, mountpoint) will
 		// cause os.Stat to fail with a non-IsNotExist error.
-		_, err := buildPathToFileInsideVolumeFromMountpoint("/nonexistent/mountpoint", "file.txt", file)
+		_, err := volumeDirFromMountpoint("/nonexistent/mountpoint", file)
 		require.Error(t, err)
 		require.NotErrorIs(t, err, ErrSystemVolumePathNotMounted)
 	})
@@ -154,9 +115,9 @@ func TestBuildPathToFileInsideVolumeFromMountpoint(t *testing.T) {
 		hostMountpoint := filesystem.JoinPaths(hostPrefix, mountpoint)
 		require.NoError(t, os.MkdirAll(hostMountpoint, 0o755))
 
-		got, err := buildPathToFileInsideVolumeFromMountpoint(mountpoint, "myfile.txt", hostPrefix)
+		got, err := volumeDirFromMountpoint(mountpoint, hostPrefix)
 		require.NoError(t, err)
-		require.Equal(t, filesystem.JoinPaths(hostMountpoint, "myfile.txt"), got)
+		require.Equal(t, hostMountpoint, got)
 	})
 }
 

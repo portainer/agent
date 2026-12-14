@@ -1,10 +1,10 @@
 package browse
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/portainer/agent/filesystem"
+	"github.com/portainer/portainer/api/logs"
 	httperror "github.com/portainer/portainer/pkg/libhttp/error"
 	"github.com/portainer/portainer/pkg/libhttp/request"
 	"github.com/portainer/portainer/pkg/libhttp/response"
@@ -20,13 +20,7 @@ func (handler *Handler) browseDelete(rw http.ResponseWriter, r *http.Request) *h
 	}
 
 	if volumeID != "" {
-		path, err = resolveVolumePathFunc(volumeID, path)
-		if err != nil {
-			if errors.Is(err, filesystem.ErrSystemVolumePathNotMounted) {
-				return httperror.InternalServerError("Volume path not mounted", err)
-			}
-			return httperror.BadRequest("Invalid volume", err)
-		}
+		return removeVolumeFile(rw, volumeID, path)
 	}
 
 	if err := filesystem.RemoveFile(path); err != nil {
@@ -48,15 +42,17 @@ func (handler *Handler) browseDeleteV1(rw http.ResponseWriter, r *http.Request) 
 		return httperror.BadRequest("Invalid query parameter: path", err)
 	}
 
-	fullPath, err := resolveVolumePathFunc(volumeID, path)
-	if err != nil {
-		if errors.Is(err, filesystem.ErrSystemVolumePathNotMounted) {
-			return httperror.InternalServerError("Volume path not mounted", err)
-		}
-		return httperror.BadRequest("Invalid path", err)
-	}
+	return removeVolumeFile(rw, volumeID, path)
+}
 
-	if err := filesystem.RemoveFile(fullPath); err != nil {
+func removeVolumeFile(rw http.ResponseWriter, volumeID, browsePath string) *httperror.HandlerError {
+	root, name, herr := openVolume(volumeID, browsePath)
+	if herr != nil {
+		return herr
+	}
+	defer logs.CloseAndLogErr(root)
+
+	if err := root.Remove(name); err != nil {
 		return httperror.InternalServerError("Unable to remove file", err)
 	}
 

@@ -9,9 +9,9 @@ import (
 	httperror "github.com/portainer/portainer/pkg/libhttp/error"
 )
 
-// resolveVolumePathFunc is a package-level indirection to allow tests to stub
-// the volume path resolution without a live Docker daemon.
-var resolveVolumePathFunc = resolveVolumePath
+// resolveVolumeDirFunc is a package-level indirection to allow tests to stub
+// the volume directory resolution without a live Docker daemon.
+var resolveVolumeDirFunc = resolveVolumeDir
 
 // Handler is the HTTP handler used to handle volume browsing operations.
 type Handler struct {

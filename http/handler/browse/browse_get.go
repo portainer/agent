@@ -1,7 +1,6 @@
 package browse
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/portainer/agent/filesystem"
@@ -19,23 +18,14 @@ func (handler *Handler) browseGet(rw http.ResponseWriter, r *http.Request) *http
 	}
 
 	if volumeID != "" {
-		path, err = resolveVolumePathFunc(volumeID, path)
-		if err != nil {
-			if errors.Is(err, filesystem.ErrSystemVolumePathNotMounted) {
-				return httperror.InternalServerError("Volume path not mounted", err)
-			}
-			return httperror.BadRequest("Invalid volume", err)
-		}
+		return serveVolumeFile(rw, r, volumeID, path)
 	}
 
 	fileDetails, err := filesystem.OpenFile(path)
 	if err != nil {
 		return httperror.InternalServerError("Unable to open file", err)
 	}
-	defer logs.CloseAndLogErr(fileDetails.File)
-
-	rw.Header().Set("Content-Disposition", "attachment; filename=\""+fileDetails.BasePath+"\"")
-	http.ServeContent(rw, r, fileDetails.BasePath, fileDetails.ModTime, fileDetails.File)
+	serveFile(rw, r, fileDetails)
 
 	return nil
 }
@@ -52,22 +42,28 @@ func (handler *Handler) browseGetV1(rw http.ResponseWriter, r *http.Request) *ht
 		return httperror.BadRequest("Invalid query parameter: path", err)
 	}
 
-	path, err = resolveVolumePathFunc(volumeID, path)
-	if err != nil {
-		if errors.Is(err, filesystem.ErrSystemVolumePathNotMounted) {
-			return httperror.InternalServerError("Volume path not mounted", err)
-		}
-		return httperror.BadRequest("Invalid path", err)
-	}
+	return serveVolumeFile(rw, r, volumeID, path)
+}
 
-	fileDetails, err := filesystem.OpenFile(path)
+func serveVolumeFile(rw http.ResponseWriter, r *http.Request, volumeID, browsePath string) *httperror.HandlerError {
+	root, name, herr := openVolume(volumeID, browsePath)
+	if herr != nil {
+		return herr
+	}
+	defer logs.CloseAndLogErr(root)
+
+	fileDetails, err := filesystem.OpenFileInRoot(root, name)
 	if err != nil {
 		return httperror.InternalServerError("Unable to open file", err)
 	}
+	serveFile(rw, r, fileDetails)
+
+	return nil
+}
+
+func serveFile(rw http.ResponseWriter, r *http.Request, fileDetails *filesystem.FileDetails) {
 	defer logs.CloseAndLogErr(fileDetails.File)
 
 	rw.Header().Set("Content-Disposition", "attachment; filename=\""+fileDetails.BasePath+"\"")
 	http.ServeContent(rw, r, fileDetails.BasePath, fileDetails.ModTime, fileDetails.File)
-
-	return nil
 }
