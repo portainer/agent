@@ -309,6 +309,36 @@ func TestBrowseRenameV1_VolumeNotMounted_Returns500(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, rr.Code)
 }
 
+// ---------- browsePut ----------
+
+func TestBrowsePut_ShorterUploadReplacesExistingFile(t *testing.T) {
+	dir := t.TempDir()
+
+	for _, tc := range []struct {
+		name, url, path string
+	}{
+		{"host", "/browse/put", dir},
+		{"volume", "/browse/put?volumeID=my_vol", "/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHandler(t, dir)
+
+			for _, content := range []string{"BBBB", "A", ""} {
+				body, ct := multipartForm(t, tc.path, "upload.txt", []byte(content))
+				req := httptest.NewRequest(http.MethodPost, tc.url, body)
+				req.Header.Set("Content-Type", ct)
+
+				rr := serve(h.browsePut, req)
+				require.Equal(t, http.StatusNoContent, rr.Code)
+
+				got, err := os.ReadFile(cefilesystem.JoinPaths(dir, "upload.txt"))
+				require.NoError(t, err)
+				require.Equal(t, content, string(got))
+			}
+		})
+	}
+}
+
 // ---------- browsePutV1 ----------
 
 func TestBrowsePutV1_WritesFile(t *testing.T) {

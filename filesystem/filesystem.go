@@ -162,7 +162,7 @@ func WriteBigFile(folder, filename string, srcfile multipart.File, mode uint32) 
 		return err
 	}
 
-	dstfile, err := os.OpenFile(filesystem.JoinPaths(folder, filename), os.O_CREATE|os.O_WRONLY, os.ModePerm)
+	dstfile, err := os.OpenFile(filesystem.JoinPaths(folder, filename), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.ModePerm)
 	if err != nil {
 		return err
 	}
@@ -176,7 +176,7 @@ func WriteBigFileInRoot(root *os.Root, folder, filename string, srcfile multipar
 		return err
 	}
 
-	dstfile, err := root.OpenFile(filesystem.JoinPaths(folder, filename), os.O_CREATE|os.O_WRONLY, os.ModePerm)
+	dstfile, err := root.OpenFile(filesystem.JoinPaths(folder, filename), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.ModePerm)
 	if err != nil {
 		return err
 	}

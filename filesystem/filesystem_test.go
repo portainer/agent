@@ -1,6 +1,8 @@
 package filesystem
 
 import (
+	"bytes"
+	"mime/multipart"
 	"os"
 	"testing"
 
@@ -152,4 +154,40 @@ func TestFileExists(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, exists)
 	})
+}
+
+type memFile struct{ *bytes.Reader }
+
+func (memFile) Close() error { return nil }
+
+func TestWriteBigFile_ShorterContentReplacesExistingFile(t *testing.T) {
+	t.Parallel()
+
+	writers := map[string]func(t *testing.T, dir string, file multipart.File) error{
+		"WriteBigFile": func(t *testing.T, dir string, file multipart.File) error {
+			return WriteBigFile(dir, "f.txt", file, 0o755)
+		},
+		"WriteBigFileInRoot": func(t *testing.T, dir string, file multipart.File) error {
+			root, err := os.OpenRoot(dir)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, root.Close()) })
+
+			return WriteBigFileInRoot(root, ".", "f.txt", file)
+		},
+	}
+
+	for name, write := range writers {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			for _, content := range []string{"BBBB", "A", ""} {
+				require.NoError(t, write(t, dir, memFile{bytes.NewReader([]byte(content))}))
+
+				got, err := os.ReadFile(filesystem.JoinPaths(dir, "f.txt"))
+				require.NoError(t, err)
+				require.Equal(t, content, string(got))
+			}
+		})
+	}
 }
