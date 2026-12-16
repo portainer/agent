@@ -15,7 +15,7 @@ import (
 
 // GET request on /browse/ls?volumeID=:id&path=:path
 func (handler *Handler) browseList(rw http.ResponseWriter, r *http.Request) *httperror.HandlerError {
-	volumeID, _ := request.RetrieveQueryParameter(r, "volumeID", true)
+	volumeID := r.URL.Query().Get("volumeID")
 	filePath, err := request.RetrieveQueryParameter(r, "path", false)
 	if err != nil {
 		return httperror.BadRequest("Invalid query parameter: path", err)

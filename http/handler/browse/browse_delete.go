@@ -12,7 +12,7 @@ import (
 
 // DELETE request on /browse/delete?volumeID=:id&path=:path
 func (handler *Handler) browseDelete(rw http.ResponseWriter, r *http.Request) *httperror.HandlerError {
-	volumeID, _ := request.RetrieveQueryParameter(r, "volumeID", true)
+	volumeID := r.URL.Query().Get("volumeID")
 
 	path, err := request.RetrieveQueryParameter(r, "path", false)
 	if err != nil {

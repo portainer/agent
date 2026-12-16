@@ -28,7 +28,7 @@ func (payload *browseRenamePayload) Validate(r *http.Request) error {
 
 // PUT request on /browse/rename?volumeID=:id
 func (handler *Handler) browseRename(rw http.ResponseWriter, r *http.Request) *httperror.HandlerError {
-	volumeID, _ := request.RetrieveQueryParameter(r, "volumeID", true)
+	volumeID := r.URL.Query().Get("volumeID")
 	var payload browseRenamePayload
 	err := request.DecodeAndValidateJSONPayload(r, &payload)
 	if err != nil {
